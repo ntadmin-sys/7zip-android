@@ -63,8 +63,10 @@ public class MainActivity extends Activity {
     private static final String K_THREADS = "threads";
     private static final int REQ_PERM = 100;
     private static final int REQ_SAF_TREE = 101;
-    private static final String K_SAF_TREE = "saf_tree";
+    private static final String K_SAF_TREE = "saf_tree";          // 旧版：单条授权
     private static final String K_SAF_NAME = "saf_tree_name";
+    private static final String K_SAF_TREES = "saf_trees";        // 新版：每条一行 uri
+    private static final String K_SAF_LAST = "saf_last";          // "<uuid>\t<相对路径>"
 
     private TextView tvPath, tvStatus, tvMode, tvSelectInfo, tvTitle, tvEmpty;
     private ListView list;
@@ -153,6 +155,12 @@ public class MainActivity extends Activity {
 
     // SAF (system granted folder) state: the list screen shows such a folder exactly like a directory
     private Uri safTree;
+    /** 所有持久化授权的存储卡树，可同时有多张卡 / 多个目录。 */
+    private final List<Uri> safTrees = new ArrayList<>();
+    /** SAF 模式下相对授权根的路径（空串表示根）。 */
+    private String safRel = "";
+    /** 等待授权完成后自动进入的物理目录。 */
+    private File pendingSafTarget;
     private String safDocId;
     private String safName = "";
     private boolean safMode;
@@ -484,7 +492,7 @@ public class MainActivity extends Activity {
                         aboutFlow();
                         return true;
                     case 13:
-                        enterSafRoot();
+                        safGrantMenu();
                         return true;
                     case 14:
                         searchFlow();
@@ -872,9 +880,13 @@ public class MainActivity extends Activity {
         tvTitle.setText(R.string.app_name);
         syncVolumeSpinner();
         if (files == null) {
+            // 这张卡已经授权过：直接切到 SAF 里的同一个目录，不再让用户点授权
+            if (isRemovableVolume(dir) && tryOpenSafPath(dir)) {
+                return;
+            }
             tvEmpty.setText("无法读取该目录（可能缺少存储权限）");
             tvEmpty.setVisibility(View.VISIBLE);
-            if (isRemovableVolume(dir) && !hasStorageAccess()) {
+            if (isRemovableVolume(dir)) {
                 promptSafFor(dir);
             }
         }
@@ -888,23 +900,21 @@ public class MainActivity extends Activity {
                 && !p.startsWith("/storage/self");
     }
 
-    private void promptSafFor(File dir) {
+    private void promptSafFor(final File dir) {
         if (safPrompted.contains(dir.getAbsolutePath())) {
             return;
         }
         safPrompted.add(dir.getAbsolutePath());
-        new AlertDialog.Builder(this)
-                .setTitle("外置存储需要授权")
-                .setMessage("Android 不允许应用直接用路径读写 SD 卡。\n\n"
-                        + "用系统文件选择器授权这张卡一次，之后浏览 / 删除 / 解压 / 新建都在同一个界面里进行。")
-                .setPositiveButton("去授权", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface d, int w) {
-                        enterSafRoot();
-                    }
-                })
-                .setNegativeButton(R.string.action_cancel, null)
-                .show();
+        Uri tree = treeForVolume(volumeUuidOf(dir));
+        if (tree != null && openSafPath(tree, "")) {
+            // 该卡已授权，但目标目录在授权范围之外：先落到卡根，用户自己再进一层
+            Ui.toast(this, "这张卡已授权，已打开存储卡根目录");
+            return;
+        }
+        // 一次都没授权过：直接弹选择器，不再先弹一层说明
+        Ui.toast(this, "请选择这张存储卡的根目录，只需授权一次");
+        pendingSafTarget = dir;
+        pickSafTree();
     }
 
     private void setItems(List<Item> listItems) {
@@ -1178,6 +1188,8 @@ public class MainActivity extends Activity {
             }
             String id = safStack.pop();
             String name = safNameStack.isEmpty() ? safName : safNameStack.pop();
+            int cut = safRel.lastIndexOf('/');
+            safRel = cut < 0 ? "" : safRel.substring(0, cut);
             loadSaf(id, name, false);
             return;
         }
@@ -1217,7 +1229,9 @@ public class MainActivity extends Activity {
             if (it.dir) {
                 safStack.push(safDocId);
                 safNameStack.push(it.name);
+                safRel = safRel.isEmpty() ? it.name : safRel + "/" + it.name;
                 loadSaf(it.docId, it.name, false);
+                saveLastSaf();
             } else {
                 openSafItem(it);
             }
@@ -2651,7 +2665,9 @@ public class MainActivity extends Activity {
             return;
         }
         // removable volume: prefer the SAF granted folder when it belongs to this card
-        if (safTree != null && matchesSafVolume(v.uuid)) {
+        Uri granted = treeForVolume(v.uuid);
+        if (granted != null) {
+            safTree = granted;
             enterSafRoot();
             return;
         }
@@ -2659,7 +2675,8 @@ public class MainActivity extends Activity {
             loadDir(v.dir);
             return;
         }
-        Ui.toast(this, "这张卡需要系统授权后才能读写");
+        Ui.toast(this, "这张卡需要系统授权后才能读写"); 
+        pendingSafTarget = v.dir;
         pickSafTree();
     }
 
@@ -2683,16 +2700,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean matchesSafVolume(String uuid) {
-        if (safTree == null || TextUtils.isEmpty(uuid)) {
-            return false;
-        }
-        String root = Saf.rootId(safTree);
-        if (root == null) {
-            return false;
-        }
-        int colon = root.indexOf(':');
-        String treeUuid = colon > 0 ? root.substring(0, colon) : root;
-        return uuid.equalsIgnoreCase(treeUuid);
+        return treeForVolume(uuid) != null;
     }
 
     // -------------------------------------------------------------- SAF mode
@@ -2767,21 +2775,252 @@ public class MainActivity extends Activity {
      * 失效就清掉，避免后面所有删除/写入都静默失败。
      */
     private void restoreSafGrant() {
-        String savedTree = getPreferences().getString(K_SAF_TREE, null);
-        if (TextUtils.isEmpty(savedTree)) {
-            safTree = null;
+        safTrees.clear();
+        safTree = null;
+        safRel = "";
+
+        java.util.Set<String> valid = new java.util.HashSet<>();
+        for (android.content.UriPermission p : getContentResolver().getPersistedUriPermissions()) {
+            if (p.isWritePermission()) {
+                valid.add(p.getUri().toString());
+            }
+        }
+
+        List<String> stored = new ArrayList<>();
+        String multi = getPreferences().getString(K_SAF_TREES, null);
+        if (!TextUtils.isEmpty(multi)) {
+            for (String line : multi.split("\n")) {
+                String u = line.trim();
+                if (!u.isEmpty() && !stored.contains(u)) {
+                    stored.add(u);
+                }
+            }
+        }
+        String legacy = getPreferences().getString(K_SAF_TREE, null);
+        boolean hadLegacy = !TextUtils.isEmpty(legacy);
+        if (hadLegacy && !stored.contains(legacy)) {
+            stored.add(legacy);
+        }
+
+        List<String> keep = new ArrayList<>();
+        for (String u : stored) {
+            if (valid.contains(u)) {
+                keep.add(u);
+                safTrees.add(Uri.parse(u));
+            }
+        }
+        android.content.SharedPreferences.Editor ed = getPreferences().edit();
+        if (keep.isEmpty()) {
+            ed.remove(K_SAF_TREES).remove(K_SAF_TREE).remove(K_SAF_LAST);
+        } else {
+            ed.putString(K_SAF_TREES, TextUtils.join("\n", keep)).remove(K_SAF_TREE);
+        }
+        ed.apply();
+
+        if (safTrees.isEmpty()) {
+            if (hadLegacy) {
+                Ui.toast(this, "存储卡授权已失效，请重新授权一次");
+            }
             return;
         }
-        Uri saved = Uri.parse(savedTree);
-        for (android.content.UriPermission p : getContentResolver().getPersistedUriPermissions()) {
-            if (p.getUri().equals(saved) && p.isWritePermission()) {
-                safTree = saved;
+        // 优先选当前目录所在那张卡的授权
+        String uuid = currentDir == null ? null : volumeUuidOf(currentDir);
+        Uri preferred = uuid == null ? null : treeForVolume(uuid);
+        safTree = preferred != null ? preferred : safTrees.get(0);
+    }
+
+    // ------------------------------------------------------- SAF grants util
+
+    /** /storage/XXXX-XXXX/... → XXXX-XXXX；内部存储或普通路径返回 null。 */
+    private static String volumeUuidOf(File dir) {
+        if (dir == null) {
+            return null;
+        }
+        String p = dir.getAbsolutePath();
+        if (!p.startsWith("/storage/")) {
+            return null;
+        }
+        String rest = p.substring("/storage/".length());
+        int slash = rest.indexOf('/');
+        String first = slash < 0 ? rest : rest.substring(0, slash);
+        if (first.isEmpty() || "emulated".equals(first) || "self".equals(first)) {
+            return null;
+        }
+        return first;
+    }
+
+    private static String treeVolume(Uri tree) {
+        String root = Saf.rootId(tree);
+        if (root == null) {
+            return null;
+        }
+        int colon = root.indexOf(':');
+        return colon > 0 ? root.substring(0, colon) : root;
+    }
+
+    private Uri treeForVolume(String uuid) {
+        if (TextUtils.isEmpty(uuid)) {
+            return null;
+        }
+        for (Uri t : safTrees) {
+            if (uuid.equalsIgnoreCase(treeVolume(t))) {
+                return t;
+            }
+        }
+        return null;
+    }
+
+    private void addSafTree(Uri uri) {
+        for (Uri u : safTrees) {
+            if (u.equals(uri)) {
+                safTree = uri;
                 return;
             }
         }
+        safTrees.add(uri);
+        List<String> lines = new ArrayList<>();
+        for (Uri u : safTrees) {
+            lines.add(u.toString());
+        }
+        getPreferences().edit().putString(K_SAF_TREES, TextUtils.join("\n", lines)).apply();
+        safTree = uri;
+    }
+
+    private void saveLastSaf() {
+        if (safTree == null) {
+            return;
+        }
+        String uuid = treeVolume(safTree);
+        getPreferences().edit()
+                .putString(K_SAF_LAST, (uuid == null ? "" : uuid) + "\t" + safRel).apply();
+    }
+
+    /**
+     * 把一个物理路径映射到已授权的 SAF 树里并直接打开——用户已经授权过整张卡，
+     * 就不该为每进一个子目录再点一次授权。
+     */
+    private boolean tryOpenSafPath(File dir) {
+        String uuid = volumeUuidOf(dir);
+        if (uuid == null) {
+            return false;
+        }
+        Uri tree = treeForVolume(uuid);
+        if (tree == null) {
+            return false;
+        }
+        String prefix = "/storage/" + uuid;
+        String p = dir.getAbsolutePath();
+        String rel;
+        if (p.equals(prefix)) {
+            rel = "";
+        } else if (p.startsWith(prefix + "/")) {
+            rel = p.substring(prefix.length() + 1);
+        } else {
+            return false;
+        }
+        // 用户当初可能只授权了卡里的某个子目录（root id = "UUID:Music"），先把这个前缀去掉
+        String rootId = Saf.rootId(tree);
+        if (rootId != null) {
+            int colon = rootId.indexOf(':');
+            String sub = colon >= 0 ? rootId.substring(colon + 1) : "";
+            if (!sub.isEmpty()) {
+                if (rel.equals(sub)) {
+                    rel = "";
+                } else if (rel.startsWith(sub + "/")) {
+                    rel = rel.substring(sub.length() + 1);
+                } else {
+                    return false;
+                }
+            }
+        }
+        return openSafPath(tree, rel);
+    }
+
+    /** 打开授权树内相对路径 rel 的目录；路径不存在返回 false。 */
+    private boolean openSafPath(Uri tree, String rel) {
+        String root = Saf.rootId(tree);
+        if (root == null) {
+            return false;
+        }
+        String cur = root;
+        String name = Saf.nameOf(getContentResolver(), Saf.docUri(tree, root));
+        List<String> ancIds = new ArrayList<>();
+        List<String> ancNames = new ArrayList<>();
+        if (!TextUtils.isEmpty(rel)) {
+            for (String seg : rel.split("/")) {
+                if (seg.isEmpty()) {
+                    continue;
+                }
+                String child = Saf.findChild(getContentResolver(), tree, cur, seg);
+                if (child == null) {
+                    return false;
+                }
+                ancIds.add(cur);
+                ancNames.add(name);
+                cur = child;
+                name = seg;
+            }
+        }
+        safTree = tree;
+        safRel = rel == null ? "" : rel;
+        safStack.clear();
+        safNameStack.clear();
+        for (int i = 0; i < ancIds.size(); i++) {
+            safStack.push(ancIds.get(i));
+            safNameStack.push(ancNames.get(i));
+        }
+        loadSaf(cur, name, false);
+        saveLastSaf();
+        return true;
+    }
+
+    /** 授权管理：浏览 / 再授权 / 撤销，全部收在一个入口里。 */
+    private void safGrantMenu() {
+        if (safTrees.isEmpty()) {
+            pickSafTree();
+            return;
+        }
+        final String[] items = {"浏览已授权的存储卡", "再授权一张卡或一个目录",
+                "申请“所有文件访问权限”（有则彻底不用授权）", "撤销全部授权"};
+        new AlertDialog.Builder(this)
+                .setTitle("外置存储授权（" + safTrees.size() + " 个）")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        if (which == 0) {
+                            enterSafRoot();
+                        } else if (which == 1) {
+                            pickSafTree();
+                        } else if (which == 2) {
+                            requestStorageAccess();
+                        } else {
+                            revokeSafGrants();
+                        }
+                    }
+                })
+                .setNegativeButton(R.string.action_close, null)
+                .show();
+    }
+
+    private void revokeSafGrants() {
+        for (Uri t : new ArrayList<>(safTrees)) {
+            try {
+                getContentResolver().releasePersistableUriPermission(t,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            } catch (Exception ignored) {
+                // already gone
+            }
+        }
+        boolean wasSaf = safMode;
+        safTrees.clear();
         safTree = null;
-        getPreferences().edit().remove(K_SAF_TREE).apply();
-        Ui.toast(this, "存储卡授权已失效，请重新授权");
+        safRel = "";
+        getPreferences().edit().remove(K_SAF_TREES).remove(K_SAF_TREE)
+                .remove(K_SAF_NAME).remove(K_SAF_LAST).apply();
+        Ui.toast(this, "已撤销全部外置存储授权");
+        if (wasSaf) {
+            loadDir(Environment.getExternalStorageDirectory());
+        }
     }
 
     private void pickSafTree() {
@@ -2790,6 +3029,17 @@ public class MainActivity extends Activity {
                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                 | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        // 把系统选择器直接停在当前这张卡上，少点几层
+        String uuid = volumeUuidOf(pendingSafTarget != null ? pendingSafTarget : currentDir);
+        if (uuid != null) {
+            try {
+                i.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                        DocumentsContract.buildDocumentUri(
+                                "com.android.externalstorage.documents", uuid + ":"));
+            } catch (Exception ignored) {
+                // 选择器不支持就用默认位置
+            }
+        }
         try {
             startActivityForResult(i, REQ_SAF_TREE);
         } catch (Exception e) {
@@ -2819,11 +3069,18 @@ public class MainActivity extends Activity {
             Ui.toast(this, "授权无效，请重试");
             return;
         }
-        safTree = uri;
         String name = Saf.nameOf(getContentResolver(), Saf.docUri(uri, root));
-        getPreferences().edit().putString(K_SAF_TREE, uri.toString())
-                .putString(K_SAF_NAME, name).apply();
-        loadSaf(root, name, true);
+        addSafTree(uri);
+        getPreferences().edit().putString(K_SAF_NAME, name).apply();
+        safRel = "";
+        File want = pendingSafTarget;
+        pendingSafTarget = null;
+        if (want != null && tryOpenSafPath(want)) {
+            // 用户选的是这张卡（或其上级），直接落到刚才进不去的目录
+        } else {
+            loadSaf(root, name, true);
+        }
+        Ui.toast(this, "已记住授权：以后进入这张卡不再需要重复授权");
         if (pendingExport != null) {
             String[] paths = pendingExport;
             pendingExport = null;
@@ -2831,15 +3088,39 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Opens the granted folder, asking for one if nothing has been granted yet. */
+    /** 打开已授权的目录；一次都没授权过才弹系统选择器。 */
     private void enterSafRoot() {
-        String root = safTree == null ? null : Saf.rootId(safTree);
+        if (safTrees.isEmpty()) {
+            pickSafTree();
+            return;
+        }
+        Uri tree = null;
+        String uuid = currentDir == null ? null : volumeUuidOf(currentDir);
+        if (uuid != null) {
+            tree = treeForVolume(uuid);
+        }
+        if (tree == null) {
+            tree = safTree != null ? safTree : safTrees.get(0);
+        }
+        safTree = tree;
+        String root = Saf.rootId(tree);
         if (root == null) {
             pickSafTree();
             return;
         }
-        String name = getPreferences().getString(K_SAF_NAME, "");
-        loadSaf(root, name, true);
+        // 上次就在这张卡的某个子目录里，直接回去
+        String last = getPreferences().getString(K_SAF_LAST, null);
+        if (!TextUtils.isEmpty(last)) {
+            String[] parts = last.split("\t", 2);
+            String treeUuid = treeVolume(tree);
+            if (parts.length == 2 && treeUuid != null && treeUuid.equalsIgnoreCase(parts[0])
+                    && !parts[1].isEmpty() && openSafPath(tree, parts[1])) {
+                return;
+            }
+        }
+        loadSaf(root, Saf.nameOf(getContentResolver(), Saf.docUri(tree, root)), true);
+        safRel = "";
+        saveLastSaf();
     }
 
     private void loadSaf(String docId, String name, boolean resetStack) {
@@ -3370,10 +3651,21 @@ public class MainActivity extends Activity {
         labels.add("根挂载点\n  /storage\n  " + describeVolume(storage));
         paths.add("/storage");
 
-        String granted = getPreferences().getString(K_SAF_NAME, null);
-        labels.add(safTree == null
-                ? "SD 卡（系统选择器授权）\n  未授权 · 点此选择 SD 卡并允许访问"
-                : "SD 卡（系统选择器授权）\n  已授权：" + (TextUtils.isEmpty(granted) ? "已选目录" : granted));
+        if (safTrees.isEmpty()) {
+            labels.add("SD 卡（系统选择器授权）\n  未授权 · 点此选择 SD 卡并允许访问");
+        } else {
+            StringBuilder names = new StringBuilder();
+            for (Uri t : safTrees) {
+                String rootId = Saf.rootId(t);
+                String n = rootId == null ? "?"
+                        : Saf.nameOf(getContentResolver(), Saf.docUri(t, rootId));
+                if (names.length() > 0) {
+                    names.append("、");
+                }
+                names.append(n);
+            }
+            labels.add("SD 卡（系统选择器授权）\n  已授权 " + safTrees.size() + " 个：" + names);
+        }
         paths.add(null);
 
         new AlertDialog.Builder(this)

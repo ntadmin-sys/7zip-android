@@ -74,6 +74,34 @@ final class Saf {
         return out;
     }
 
+    /** 按显示名在 parent 下找子目录，返回 document id；找不到返回 null。 */
+    static String findChild(ContentResolver cr, Uri tree, String parentId, String name) {
+        Cursor c = null;
+        try {
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId);
+            c = cr.query(children, new String[]{
+                    Document.COLUMN_DOCUMENT_ID,
+                    Document.COLUMN_DISPLAY_NAME,
+                    Document.COLUMN_MIME_TYPE
+            }, null, null, null);
+            if (c != null) {
+                while (c.moveToNext()) {
+                    String n = c.getString(1);
+                    if (name.equals(n) && Document.MIME_TYPE_DIR.equals(c.getString(2))) {
+                        return c.getString(0);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // treat as "not found"
+        } finally {
+            if (c != null) {
+                c.close();
+            }
+        }
+        return null;
+    }
+
     static String nameOf(ContentResolver cr, Uri doc) {
         Cursor c = null;
         try {
