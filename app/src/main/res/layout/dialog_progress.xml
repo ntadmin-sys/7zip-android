@@ -56,7 +56,7 @@
         android:layout_width="match_parent"
         android:layout_height="150dp"
         android:layout_marginTop="10dp"
-        android:background="#FFF5F5F5"
+        android:background="@color/bar_bg"
         android:padding="6dp">
 
         <TextView
@@ -64,7 +64,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:fontFamily="monospace"
-            android:textColor="#FF424242"
+            android:textColor="@color/text_primary"
             android:textIsSelectable="true"
             android:textSize="10sp" />
     </ScrollView>

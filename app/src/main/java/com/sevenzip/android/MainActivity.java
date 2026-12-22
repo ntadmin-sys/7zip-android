@@ -86,6 +86,15 @@ public class MainActivity extends Activity {
 
     private boolean lastHadAccess = true;
 
+    /** 非空时只显示名称包含该关键字的条目（文件系统与压缩包内通用）。 */
+    private String activeFilter;
+    /** 过滤条件生效的位置；换目录/换压缩包时过滤自动失效。 */
+    private String filterScope;
+    /** 过滤前的完整列表，供清除过滤 / 重新过滤使用。 */
+    private final List<Item> baseItems = new ArrayList<>();
+    /** 书签（绝对路径），持久化在 SharedPreferences。 */
+    private static final String K_BOOKMARKS = "bookmarks";
+
     private AlertDialog jobDialog;
     private TextView jobTitleView, jobPercentView, jobFileView, jobLogView;
     private ProgressBar jobBar;
@@ -219,6 +228,12 @@ public class MainActivity extends Activity {
         }
 
         buildToolbar();
+        findViewById(R.id.btnSearch).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                searchFlow();
+            }
+        });
         btnMore.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -422,6 +437,12 @@ public class MainActivity extends Activity {
         menu.getMenu().add(0, 11, 10, R.string.threads);
         menu.getMenu().add(0, 12, 11, R.string.menu_about);
         menu.getMenu().add(0, 13, 12, "外置存储授权");
+        menu.getMenu().add(0, 14, 13, "搜索 / 过滤…");
+        if (!TextUtils.isEmpty(activeFilter)) {
+            menu.getMenu().add(0, 15, 14, "清除过滤（" + activeFilter + "）");
+        }
+        menu.getMenu().add(0, 16, 15, "添加书签");
+        menu.getMenu().add(0, 17, 16, "书签…");
         menu.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
             @Override
             public boolean onMenuItemClick(MenuItem item) {
@@ -464,6 +485,18 @@ public class MainActivity extends Activity {
                         return true;
                     case 13:
                         enterSafRoot();
+                        return true;
+                    case 14:
+                        searchFlow();
+                        return true;
+                    case 15:
+                        clearFilter();
+                        return true;
+                    case 16:
+                        addBookmarkFlow();
+                        return true;
+                    case 17:
+                        bookmarksFlow();
                         return true;
                     default:
                         return false;
@@ -875,6 +908,14 @@ public class MainActivity extends Activity {
     }
 
     private void setItems(List<Item> listItems) {
+        if (!TextUtils.isEmpty(activeFilter) && !locationKey().equals(filterScope)) {
+            activeFilter = null;
+            filterScope = null;
+        }
+        baseItems.clear();
+        baseItems.addAll(listItems);
+        List<Item> shown = applyFilter(baseItems);
+
         boolean reuse = keepScroll && adapter != null;
         keepScroll = false;
 
@@ -883,7 +924,7 @@ public class MainActivity extends Activity {
             // in place. Swapping the adapter would reset the ListView to the top and then having to
             // scroll back is exactly the jump this avoids.
             items.clear();
-            items.addAll(listItems);
+            items.addAll(shown);
             selected.clear();
             selecting = false;
             adapter.notifyDataSetChanged();
@@ -891,7 +932,7 @@ public class MainActivity extends Activity {
             updateSelectionUi();
         } else {
             items.clear();
-            items.addAll(listItems);
+            items.addAll(shown);
             selected.clear();
             selecting = false;
             adapter = new EntryAdapter(this, items, selected, archiveFile != null);
@@ -902,10 +943,108 @@ public class MainActivity extends Activity {
 
         tvEmpty.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
         if (items.isEmpty()) {
-            tvEmpty.setText(archiveFile != null ? "压缩包内没有条目"
-                    : (safMode ? "这个文件夹是空的" : getString(R.string.empty_dir)));
+            if (!TextUtils.isEmpty(activeFilter) && !baseItems.isEmpty()) {
+                tvEmpty.setText("没有匹配“" + activeFilter + "”的条目");
+            } else {
+                tvEmpty.setText(archiveFile != null ? "压缩包内没有条目"
+                        : (safMode ? "这个文件夹是空的" : getString(R.string.empty_dir)));
+            }
         }
+        updateFilterChip();
     }
+
+    // ---------------------------------------------------------------- filter
+
+    private String locationKey() {
+        if (archiveFile != null) {
+            return "a:" + archiveFile.getAbsolutePath();
+        }
+        if (safMode) {
+            return "s:" + safDocId;
+        }
+        return "f:" + (currentDir == null ? "" : currentDir.getAbsolutePath());
+    }
+
+    /** 名称或扩展名包含关键字即命中，大小写无关。 */
+    private static boolean matches(Item it, String q) {
+        if (it == null || it.name == null) {
+            return false;
+        }
+        String n = it.name.toLowerCase(Locale.ROOT);
+        if (n.contains(q)) {
+            return true;
+        }
+        return it.ext != null && it.ext.toLowerCase(Locale.ROOT).contains(q);
+    }
+
+    private List<Item> applyFilter(List<Item> src) {
+        if (TextUtils.isEmpty(activeFilter)) {
+            return new ArrayList<>(src);
+        }
+        String q = activeFilter.toLowerCase(Locale.ROOT).trim();
+        List<Item> out = new ArrayList<>();
+        for (Item it : src) {
+            if (matches(it, q)) {
+                out.add(it);
+            }
+        }
+        return out;
+    }
+
+    /** 状态栏前部显示当前过滤条件与命中数。 */
+    private void updateFilterChip() {
+        if (TextUtils.isEmpty(activeFilter)) {
+            return;
+        }
+        tvStatus.setText("过滤“" + activeFilter + "” " + items.size() + "/" + baseItems.size()
+                + "  ·  " + tvStatus.getText());
+    }
+
+    private void searchFlow() {
+        final EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setHint("输入关键字，匹配名称或扩展名");
+        if (!TextUtils.isEmpty(activeFilter)) {
+            et.setText(activeFilter);
+            et.setSelection(et.getText().length());
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("搜索 / 过滤当前"
+                        + (archiveFile != null ? "压缩包" : safMode ? "目录（SD 卡）" : "目录"))
+                .setView(et)
+                .setPositiveButton("过滤", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        String q = et.getText().toString().trim();
+                        activeFilter = q.isEmpty() ? null : q;
+                        filterScope = q.isEmpty() ? null : locationKey();
+                        keepScroll = true;
+                        setItems(new ArrayList<>(baseItems));
+                        Ui.toast(MainActivity.this, q.isEmpty() ? "已清除过滤"
+                                : "过滤：" + q + "，命中 " + items.size() + " 项");
+                    }
+                })
+                .setNeutralButton("清除", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        clearFilter();
+                    }
+                })
+                .setNegativeButton(R.string.action_cancel, null)
+                .show();
+    }
+
+    private void clearFilter() {
+        if (TextUtils.isEmpty(activeFilter)) {
+            Ui.toast(this, "当前没有过滤条件");
+            return;
+        }
+        activeFilter = null;
+        keepScroll = true;
+        setItems(new ArrayList<>(baseItems));
+        Ui.toast(this, "已清除过滤");
+    }
+
 
     private void updatePathBar() {
         if (safMode) {
@@ -1123,10 +1262,25 @@ public class MainActivity extends Activity {
             acts.add("压缩到 *.7z");
             acts.add("压缩…");
         }
+        // 预览 / 外部打开 / 校验值：压缩包内的条目先落到缓存再处理
+        if (archiveFile != null) {
+            if (!it.dir) {
+                acts.add("预览");
+                acts.add("用其他应用打开");
+            }
+        } else if (!it.saf && !it.dir) {
+            if (isPreviewable(it.name)) {
+                acts.add("预览");
+            }
+            acts.add("用其他应用打开");
+            acts.add("校验值（CRC32 / SHA-256）");
+        } else if (!it.saf) {
+            acts.add("校验值（CRC32 / SHA-256）");
+        }
         acts.add("复制");
         acts.add("剪切");
-        if (archiveFile == null) {
-            acts.add("重命名");
+        if (archiveFile == null || !it.dir) {
+            acts.add(archiveFile == null ? "重命名" : "重命名（包内）");
         }
         if (!it.dir) {
             acts.add("分享·发送");
@@ -1183,6 +1337,22 @@ public class MainActivity extends Activity {
                         }
                         if ("多选（批量操作）".equals(a)) {
                             enterSelection(it);
+                            return;
+                        }
+                        if ("重命名（包内）".equals(a)) {
+                            renameInArchiveFlow(it);
+                            return;
+                        }
+                        if ("预览".equals(a)) {
+                            previewFlow(it);
+                            return;
+                        }
+                        if ("用其他应用打开".equals(a)) {
+                            openWithOtherApp(it);
+                            return;
+                        }
+                        if ("校验值（CRC32 / SHA-256）".equals(a)) {
+                            hashFlow(it);
                             return;
                         }
                         // 其余命令都基于"选中项"执行，先只选中这一行
@@ -3295,6 +3465,402 @@ public class MainActivity extends Activity {
                 probe.delete();
             }
         }
+    }
+
+    // ------------------------------------------------------- preview / hash
+
+    private static final String[] IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "bmp", "webp"};
+    private static final String[] TEXT_EXT = {"txt", "md", "log", "ini", "cfg", "conf", "json",
+            "xml", "yml", "yaml", "csv", "properties", "html", "htm", "css", "js", "java", "kt",
+            "c", "h", "cpp", "hpp", "cc", "py", "sh", "bat", "sql", "gradle", "mk", "pro", "toml",
+            "srt", "ass", "vtt", "patch", "diff", "gitignore", "license", "readme"};
+
+    private static boolean inList(String ext, String[] list) {
+        for (String s : list) {
+            if (s.equals(ext)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isImageName(String name) {
+        return inList(Item.extOf(name), IMAGE_EXT);
+    }
+
+    private static boolean isTextName(String name) {
+        return inList(Item.extOf(name), TEXT_EXT);
+    }
+
+    /** 只有图片和文本走内置预览，其余交给外部应用。 */
+    private boolean isPreviewable(String name) {
+        return isImageName(name) || isTextName(name);
+    }
+
+    /** 7-Zip 的 rn 命令：直接改压缩包内的条目名，不重新打包。 */
+    private void renameInArchiveFlow(final Item it) {
+        if (archiveFile == null) {
+            return;
+        }
+        final EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setText(it.name);
+        et.setSelection(et.getText().length());
+        new AlertDialog.Builder(this)
+                .setTitle("重命名（包内）")
+                .setView(et)
+                .setPositiveButton(R.string.action_ok, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        String nn = et.getText().toString().trim();
+                        if (nn.isEmpty() || nn.contains("/") || nn.contains("\\")) {
+                            Ui.toast(MainActivity.this, "名称不合法（不能为空或包含 / \\）");
+                            return;
+                        }
+                        if (nn.equals(it.name)) {
+                            return;
+                        }
+                        String full = it.fullPath;
+                        int slash = full.lastIndexOf('/');
+                        String target = slash >= 0 ? full.substring(0, slash + 1) + nn : nn;
+                        List<String[]> cmds = new ArrayList<>();
+                        cmds.add(SevenZip.rename(archiveFile.getAbsolutePath(), full, target,
+                                passwords.get(archiveFile.getAbsolutePath())));
+                        startSequence("重命名 " + it.name, cmds, new Runnable() {
+                            @Override
+                            public void run() {
+                                refresh();
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton(R.string.action_cancel, null)
+                .show();
+    }
+
+    private void previewFlow(final Item it) {
+        if (it.dir) {
+            Ui.toast(this, "文件夹不能预览");
+            return;
+        }
+        if (archiveFile != null) {
+            // 压缩包内条目：先解到缓存目录，再按普通文件预览
+            final File tmp = newTempDir("preview");
+            List<String[]> cmds = new ArrayList<>();
+            cmds.add(SevenZip.extract(archiveFile.getAbsolutePath(), tmp, 0,
+                    passwords.get(archiveFile.getAbsolutePath()),
+                    Collections.singletonList(it.fullPath)));
+            startSequence("提取 " + it.name, cmds, new Runnable() {
+                @Override
+                public void run() {
+                    File out = new File(tmp, it.fullPath);
+                    if (!out.isFile()) {
+                        Ui.toast(MainActivity.this, "提取失败，无法预览");
+                        return;
+                    }
+                    previewFile(out);
+                }
+            });
+            return;
+        }
+        if (it.saf) {
+            Ui.toast(this, "SD 卡授权目录内的文件请先复制到内部存储再预览");
+            return;
+        }
+        previewFile(new File(it.fullPath));
+    }
+
+    private void openWithOtherApp(final Item it) {
+        if (it.saf) {
+            openSafItem(it);
+            return;
+        }
+        if (archiveFile != null) {
+            final File tmp = newTempDir("open");
+            List<String[]> cmds = new ArrayList<>();
+            cmds.add(SevenZip.extract(archiveFile.getAbsolutePath(), tmp, 0,
+                    passwords.get(archiveFile.getAbsolutePath()),
+                    Collections.singletonList(it.fullPath)));
+            startSequence("提取 " + it.name, cmds, new Runnable() {
+                @Override
+                public void run() {
+                    File out = new File(tmp, it.fullPath);
+                    if (!out.isFile()) {
+                        Ui.toast(MainActivity.this, "提取失败");
+                        return;
+                    }
+                    viewExternally(out);
+                }
+            });
+            return;
+        }
+        viewExternally(new File(it.fullPath));
+    }
+
+    private File newTempDir(String kind) {
+        File base = new File(getCacheDir(), kind);
+        deleteRecursive(base);
+        //noinspection ResultOfMethodCallIgnored
+        base.mkdirs();
+        return base;
+    }
+
+    private void previewFile(final File f) {
+        if (f == null || !f.isFile()) {
+            Ui.toast(this, "文件不存在");
+            return;
+        }
+        if (isImageName(f.getName())) {
+            showImagePreview(f);
+            return;
+        }
+        if (f.length() > 4L * 1024 * 1024) {
+            Ui.toast(this, "文件超过 4 MB，内置预览已跳过，请用外部应用打开");
+            return;
+        }
+        byte[] data;
+        try {
+            data = readHead(f, 1024 * 1024);
+        } catch (Exception e) {
+            Ui.toast(this, "读取失败：" + e.getMessage());
+            return;
+        }
+        if (looksBinary(data)) {
+            Ui.toast(this, "二进制文件不支持内置预览");
+            return;
+        }
+        String text = decodeText(data);
+        if (f.length() > data.length) {
+            text = text + "\n\n…（仅显示前 " + Ui.size(data.length) + "，完整内容请用外部应用打开）";
+        }
+        if (text.trim().isEmpty()) {
+            text = "（空文件）";
+        }
+        showTextDialog(f.getName() + " · " + Ui.size(f.length()), text);
+    }
+
+    private static byte[] readHead(File f, int max) throws Exception {
+        java.io.FileInputStream in = new java.io.FileInputStream(f);
+        try {
+            int len = (int) Math.min(f.length(), max);
+            byte[] buf = new byte[len];
+            int off = 0;
+            while (off < len) {
+                int n = in.read(buf, off, len - off);
+                if (n < 0) {
+                    break;
+                }
+                off += n;
+            }
+            if (off == len) {
+                return buf;
+            }
+            byte[] out = new byte[off];
+            System.arraycopy(buf, 0, out, 0, off);
+            return out;
+        } finally {
+            in.close();
+        }
+    }
+
+    private static boolean looksBinary(byte[] data) {
+        int limit = Math.min(data.length, 8192);
+        for (int i = 0; i < limit; i++) {
+            if (data[i] == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** UTF-8 严格解码，失败再退到 GB18030，最后 ISO-8859-1。 */
+    private static String decodeText(byte[] data) {
+        try {
+            java.nio.charset.CharsetDecoder dec = java.nio.charset.StandardCharsets.UTF_8
+                    .newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
+            return dec.decode(java.nio.ByteBuffer.wrap(data)).toString();
+        } catch (Exception ignored) {
+            // fall through
+        }
+        try {
+            return new String(data, "GB18030");
+        } catch (Exception ignored) {
+            return new String(data, java.nio.charset.StandardCharsets.ISO_8859_1);
+        }
+    }
+
+    private void showImagePreview(final File f) {
+        android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath(), bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            Ui.toast(this, "无法解码这张图片");
+            return;
+        }
+        int sample = 1;
+        while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) {
+            sample *= 2;
+        }
+        android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        android.graphics.Bitmap bmp;
+        try {
+            bmp = android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
+        } catch (OutOfMemoryError e) {
+            Ui.toast(this, "图片过大，内存不足");
+            return;
+        }
+        if (bmp == null) {
+            Ui.toast(this, "无法解码这张图片");
+            return;
+        }
+        ImageView iv = new ImageView(this);
+        iv.setAdjustViewBounds(true);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setImageBitmap(bmp);
+        int pad = Ui.dp(this, 8);
+        iv.setPadding(pad, pad, pad, pad);
+        new AlertDialog.Builder(this)
+                .setTitle(f.getName() + " · " + bounds.outWidth + "×" + bounds.outHeight
+                        + " · " + Ui.size(f.length()))
+                .setView(iv)
+                .setPositiveButton(R.string.action_close, null)
+                .show();
+    }
+
+    private void hashFlow(final Item it) {
+        final String path = it.fullPath;
+        showBusyText("计算校验值…", SevenZip.hash(path), new TextCallback() {
+            @Override
+            public void onText(String text) {
+                if (TextUtils.isEmpty(text.trim())) {
+                    Ui.toast(MainActivity.this, "没有输出");
+                    return;
+                }
+                showTextDialog("校验值 · " + it.name + "\n" + path, text);
+            }
+        });
+    }
+
+    // ------------------------------------------------------------- bookmarks
+
+    private List<String> bookmarks() {
+        String raw = getPreferences().getString(K_BOOKMARKS, "");
+        List<String> out = new ArrayList<>();
+        for (String line : raw.split("\n")) {
+            String s = line.trim();
+            if (!s.isEmpty() && !out.contains(s)) {
+                out.add(s);
+            }
+        }
+        return out;
+    }
+
+    private void saveBookmarks(List<String> list) {
+        getPreferences().edit().putString(K_BOOKMARKS, TextUtils.join("\n", list)).apply();
+    }
+
+    private void addBookmarkFlow() {
+        if (archiveFile != null) {
+            Ui.toast(this, "压缩包内不能加书签，请返回文件系统");
+            return;
+        }
+        if (safMode) {
+            Ui.toast(this, "SD 卡目录请用顶部下拉框进入；书签只记录真实路径");
+            return;
+        }
+        if (currentDir == null) {
+            return;
+        }
+        String path = currentDir.getAbsolutePath();
+        List<String> list = bookmarks();
+        if (list.contains(path)) {
+            Ui.toast(this, "这个目录已经在书签里了");
+            return;
+        }
+        list.add(0, path);
+        while (list.size() > 20) {
+            list.remove(list.size() - 1);
+        }
+        saveBookmarks(list);
+        Ui.toast(this, "已添加书签：" + path);
+    }
+
+    private static String bookmarkLabel(String path) {
+        File f = new File(path);
+        String name = f.getName();
+        return (TextUtils.isEmpty(name) ? path : name) + "  —  " + path;
+    }
+
+    private void bookmarksFlow() {
+        final List<String> list = bookmarks();
+        if (list.isEmpty()) {
+            Ui.toast(this, "还没有书签：先用“添加书签”记录当前目录");
+            return;
+        }
+        final String[] labels = new String[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            labels[i] = bookmarkLabel(list.get(i));
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("书签（" + list.size() + "）")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        File target = new File(list.get(which));
+                        if (!target.isDirectory()) {
+                            Ui.toast(MainActivity.this, "目录已不存在：" + target.getAbsolutePath());
+                            return;
+                        }
+                        activeFilter = null;
+                        loadDir(target);
+                    }
+                })
+                .setNeutralButton("管理", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        manageBookmarks(list);
+                    }
+                })
+                .setNegativeButton(R.string.action_close, null)
+                .show();
+    }
+
+    private void manageBookmarks(final List<String> list) {
+        final String[] labels = new String[list.size()];
+        final boolean[] checked = new boolean[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            labels[i] = bookmarkLabel(list.get(i));
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("勾选要删除的书签")
+                .setMultiChoiceItems(labels, checked, new DialogInterface.OnMultiChoiceClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which, boolean isChecked) {
+                        checked[which] = isChecked;
+                    }
+                })
+                .setPositiveButton("删除所选", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        List<String> keep = new ArrayList<>();
+                        int removed = 0;
+                        for (int i = 0; i < list.size(); i++) {
+                            if (checked[i]) {
+                                removed++;
+                            } else {
+                                keep.add(list.get(i));
+                            }
+                        }
+                        saveBookmarks(keep);
+                        Ui.toast(MainActivity.this, removed == 0 ? "没有选中任何书签"
+                                : "已删除 " + removed + " 个书签");
+                    }
+                })
+                .setNegativeButton(R.string.action_cancel, null)
+                .show();
     }
 
     // ---------------------------------------------------------- permissions

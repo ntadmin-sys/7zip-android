@@ -243,6 +243,30 @@ public final class SevenZip {
         return a.toArray(new String[0]);
     }
 
+    /** 7-Zip's "h" command: CRC32 + SHA-256 for a file or a whole folder tree. */
+    public static String[] hash(String path) {
+        List<String> a = base("h");
+        a.add(path);
+        a.add("-scrcCRC32");
+        a.add("-scrcSHA256");
+        a.add(UTF8);
+        return a.toArray(new String[0]);
+    }
+
+    /** Renames a single entry inside an existing archive ("rn"). */
+    public static String[] rename(String archive, String entry, String newName, String password) {
+        List<String> a = base("rn");
+        a.add(archive);
+        a.add(entry);
+        a.add(newName);
+        a.add("-y");
+        a.add(UTF8);
+        if (password != null && !password.isEmpty()) {
+            a.add("-p" + password);
+        }
+        return a.toArray(new String[0]);
+    }
+
     public static String[] info() {
         return new String[]{"i", UTF8};
     }
