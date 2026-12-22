@@ -1,0 +1,47 @@
+# 许可证 / Licensing
+
+本项目（Android 外壳：`app/`、`native/` 中的 JNI 胶水与构建脚本、图标转换脚本、文档）以
+**GNU Lesser General Public License v2.1 or later** 发布，与它链接的 7-Zip 引擎保持同一许可。
+全文见 [`docs/licenses/LGPL-2.1.txt`](docs/licenses/LGPL-2.1.txt)。
+
+本项目把 7-Zip 25.01 的 C++ 源码**静态链接**进 `libsevenzipandroid.so`。按 LGPL 2.1 第 6 条，
+这意味着：
+
+1. 本项目以 LGPL 发布，源码完整公开（本仓库 + 下方"获取 7-Zip 源码"的方式）；
+2. 你可以用修改后的 7-Zip 源码重新生成本项目（`native/build_native.sh` + `scripts/fetch-7zip.sh`），
+   即具备"替换该库"的能力；
+3. 分发二进制时须同时提供本许可证与下面的第三方声明。
+
+## 第三方组件
+
+| 组件 | 版本 | 版权 | 许可证 |
+|---|---|---|---|
+| 7-Zip 引擎（`libsevenzipandroid.so`） | 25.01 (2025-08-03) | Copyright (C) 1999-2025 Igor Pavlov | LGPL-2.1-or-later，部分文件另有条款，见下 |
+| 7-Zip 内 RAR 解压代码（`CPP/7zip/Compress/Rar*`） | 同上 | 同上 | LGPL **+ unRAR license restriction**（禁止用其源码开发 RAR 压缩器），见 [`docs/licenses/unRAR-restriction.txt`](docs/licenses/unRAR-restriction.txt) |
+| `CPP/7zip/Compress/LzfseDecoder.cpp` | 同上 | Copyright (c) 2015-2016 Apple Inc. | BSD 3-clause |
+| `C/ZstdDec.c` | 同上 | Copyright (c) Facebook, Inc. | BSD 3-clause |
+| `C/Xxh64.c` | 同上 | — | BSD 2-clause |
+| LZMA SDK 部分文件（`C/`、`CPP/Common/`、`CPP/7zip/Common/` 等） | 同上 | Igor Pavlov | Public domain（源文件头已声明） |
+| 界面图标与格式图标 | 同上 | Igor Pavlov | 取自 7-Zip 源码树（`FM.ico`、`7zipLogo.ico`、`*2.bmp`、`Archive/Icons/*.ico`），随 7-Zip 一同以 LGPL 发布 |
+| AndroidX / Material 等 | 见 `app/build.gradle` | 各自作者 | Apache-2.0 |
+
+7-Zip 各文件的逐条许可说明原文： [`docs/licenses/7-Zip-License.txt`](docs/licenses/7-Zip-License.txt)。
+
+## 商标
+
+"7-Zip" 是 Igor Pavlov 的项目名称。本仓库是**非官方**的 Android 移植/外壳，与 7-Zip 官方无隶属关系，
+也未获得其背书；包名 `com.sevenzip.android` 仅用于本地构建，不发布到 Google Play。
+
+## 获取 7-Zip 源码
+
+```bash
+./scripts/fetch-7zip.sh          # 下载并校验 7z2501-src.7z，解压到 native/src
+```
+
+- 上游地址：<https://www.7-zip.org/a/7z2501-src.7z>
+- SHA-256：`2aed39b8f1238464475e9de7dda169a5e873a1dc8bbf4f664b943eaba5620181`
+
+## 无担保
+
+本程序按"现状"提供，不附带任何明示或默示担保，包括但不限于对适销性与特定用途适用性的担保。
+完整免责条款见 LGPL-2.1 第 15、16 条。

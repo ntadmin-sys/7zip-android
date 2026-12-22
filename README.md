@@ -1,0 +1,93 @@
+# 7-Zip for Android（非官方移植）
+
+把 **7-Zip 25.01 官方 C++ 源码**整体交叉编译到 Android 的移植工程：原生引擎（不是换成 p7zip、
+libarchive 或调用外部命令）以 JNI 方式在进程内运行，外壳是一套纯 Java 的文件管理器 UI。
+
+- 引擎：7-Zip 25.01 `CPP/7zip/Bundles/Alone2` 全格式版本，NDK clang 编成 `libsevenzipandroid.so`，
+  静态链 libc++，三 ABI（arm64-v8a / armeabi-v7a / x86_64），minSdk 26。
+- 图标：压缩包/文件类型图标直接从 7-Zip 源码树的 `.ico`/`.bmp` 转换而来（`native/make_icons.py`），
+  和桌面 7-Zip 一致。
+- 语言：无第三方 UI 框架，Java + `RecyclerView`，约 3k 行。
+
+## 功能
+
+**压缩 / 解压**
+- 全格式：7z、XZ、BZIP2、GZIP、TAR、ZIP、WIM、ISO、RAR、CAB、ARJ、LZH、CHM、MSI、NSIS、UDF、DMG、
+  HFS、APM、VHD、VHDX、QCOW2、Mub、SquashFS、CPIO、Z、LZMA、ZSTD、LZFSE、XAR…（创建支持 7z / XZ /
+  BZIP2 / GZIP / TAR / ZIP / WIM）
+- 就地操作：解压到当前文件夹、解压到 `./<包名>/`、解压…（指定目录）、压缩到 `*.zip` / `*.7z`、压缩…（自定义参数）
+- 测试压缩包（`7z t`），进度百分比与实时输出；可随时取消
+- APK 也能当压缩包打开：查看、解压、测试——因为 APK 本身就是 zip
+
+**文件管理**
+- 单击打开、长按弹文件菜单；内部存储与外置 SD 卡共用同一套菜单
+- 复制、剪切、粘贴、重命名、删除、全选、排序、显示/隐藏隐藏文件、分享、属性
+- APK 专用菜单：安装、查看、解压、测试、压缩，并直接显示 APK 自身图标（自写 AXML + `resources.arsc`
+  解析，见 `ApkIconReader.java`——不依赖 `PackageManager`，因此不兼容本机 / 未安装的 APK 也有图标）
+- 列表异步加载图标（2 线程池 + LruCache），大目录不卡顿；删除/重命名后保持滚动位置
+
+**外置存储**
+- 走 SAF（Storage Access Framework）授权，不申请 `MANAGE_EXTERNAL_STORAGE`
+- 授权目录直接并进主列表浏览，带面包屑；用 docId 反推真实路径 `/storage/<vol>/<rel>` 以便直读图标
+- 持久化授权失效时自动清理并提示重新授权；授权树根节点受保护，不会误删
+
+## 编译
+
+```bash
+./scripts/fetch-7zip.sh          # 下载并校验 7-Zip 25.01 源码 → native/src
+./native/build_native.sh         # 交叉编译引擎 → app/src/main/jniLibs/<abi>
+./gradlew assembleRelease        # 出 APK
+```
+
+需要 JDK 17、Android SDK platform 35、NDK r27。完整步骤、签名、常见错误见
+**[docs/BUILD.md](docs/BUILD.md)**。
+
+## 目录结构
+
+```
+app/                      Android 外壳
+  src/main/java/com/sevenzip/android/
+    MainActivity.java     全部界面与流程（浏览/菜单/压缩/解压/授权）
+    SevenZip.java         命令构造、Job、进度与输出解析
+    Sz.java               JNI 入口（run/cancel/isBusy/version）
+    EntryAdapter.java     列表 + 异步图标
+    ApkIconReader.java    纯 Java 解析 AndroidManifest.xml + resources.arsc 取图标
+    Saf.java              SAF 列目录/复制/删除/建目录/树操作
+    Item.java             条目模型（docId / saf / isArchive / isContainer）
+  src/main/jniLibs/       预编译的 libsevenzipandroid.so（三 ABI）
+native/
+  build_native.sh         交叉编译脚本
+  sevenzip_jni.cpp        JNI 胶水：pipe+dup2 抓 stdout/stderr，按行回调 Java
+  make_icons.py           从 7-Zip 的 .ico/.bmp 生成 drawable
+  host_harness.cpp        PC 上的引擎冒烟测试
+  SzTest.java             JVM 侧的 9 项驱动测试
+docs/BUILD.md             编译方法
+docs/licenses/            7-Zip 各文件许可原文、LGPL 全文、unRAR 限制
+scripts/fetch-7zip.sh     源码下载 + 校验
+LICENSE                   LGPL-2.1（本项目与 7-Zip 引擎）
+NOTICE                    第三方组件、版权与商标声明
+```
+
+## 实现要点
+
+- **在进程内跑 7zz**：`pipe()` + `dup2()` 重定向 stdout/stderr，按 `\n \r \b` 切行回调 Java；
+  取消通过 7-Zip 自己的 `NConsoleClose::g_BreakCounter` 实现，不是杀进程。
+- **入口重命名**：`MainAr.cpp` 的 `main()` 用 `-Dmain=sevenzip_entry_main` 改名，JNI 直接调用。
+- **16 KB page size**：链接参数 `-Wl,-z,max-page-size=16384`，适配 Android 15+ 的 16 KB 页设备。
+- **输出节流**：`7z t` 每个条目打一行，UI 侧合并到 150 ms / 8000 字一次刷新，避免上万次 `setText` 造成 ANR。
+
+## 已知限制
+
+- 只能浏览 SAF 授权范围内的外置存储（Android 11+ 的存储模型所致）
+- 无 root，不支持修改系统分区
+- 不支持加密压缩包的密码输入框（可在"压缩…"里用自定义参数传 `-p`）
+- 未做多语言（界面为中文）、未做平板分栏布局
+
+## 许可证
+
+本项目以 **LGPL-2.1-or-later** 发布；内置的 7-Zip 引擎 Copyright (C) 1999-2025 **Igor Pavlov**，
+其 RAR 解压代码另带 **unRAR license restriction**，部分文件为 BSD / public domain。
+逐文件说明见 [NOTICE](NOTICE) 与 [docs/licenses/](docs/licenses/)。
+
+"7-Zip" 是 Igor Pavlov 的项目名；本仓库为非官方移植，与官方无隶属关系。若分发 APK，
+请一并附上 `LICENSE` 与 `NOTICE`。

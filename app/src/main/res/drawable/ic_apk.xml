@@ -1,0 +1,41 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+
+    <!-- rounded green tile -->
+    <path
+        android:fillColor="#FF3DDC84"
+        android:pathData="M6,2h20a4,4 0 0 1 4,4v20a4,4 0 0 1 -4,4H6a4,4 0 0 1 -4,-4V6a4,4 0 0 1 4,-4z" />
+
+    <!-- antennas -->
+    <path
+        android:pathData="M11.4,11.2L9.8,8.6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.5" />
+    <path
+        android:pathData="M20.6,11.2L22.2,8.6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.5" />
+
+    <!-- head -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M16,11.6c-3.9,0 -7.1,2.9 -7.1,6.4h14.2c0,-3.5 -3.2,-6.4 -7.1,-6.4z" />
+
+    <!-- eyes -->
+    <path
+        android:fillColor="#FF3DDC84"
+        android:pathData="M13.3,14.6m-0.85,0a0.85,0.85 0 1,0 1.7,0a0.85,0.85 0 1,0 -1.7,0" />
+    <path
+        android:fillColor="#FF3DDC84"
+        android:pathData="M18.7,14.6m-0.85,0a0.85,0.85 0 1,0 1.7,0a0.85,0.85 0 1,0 -1.7,0" />
+
+    <!-- body -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M11.2,19.6h9.6v3.6h-9.6z" />
+</vector>

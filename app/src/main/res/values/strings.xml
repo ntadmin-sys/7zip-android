@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">7-Zip</string>
+    <string name="app_subtitle">文件管理器 · 25.01</string>
+
+    <string name="action_up">上级</string>
+    <string name="action_refresh">刷新</string>
+    <string name="action_open">打开</string>
+    <string name="action_extract">解压</string>
+    <string name="action_add">添加</string>
+    <string name="action_test">测试</string>
+    <string name="action_delete">删除</string>
+    <string name="action_info">信息</string>
+    <string name="action_copy">复制</string>
+    <string name="action_more">更多</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_close">关闭</string>
+    <string name="action_ok">确定</string>
+    <string name="action_run">执行</string>
+    <string name="action_select_all">全选</string>
+
+    <string name="menu_new_folder">新建文件夹</string>
+    <string name="menu_settings">设置</string>
+    <string name="menu_command_line">7-Zip 命令行</string>
+    <string name="command_line">7-Zip 命令行</string>
+    <string name="menu_about">关于 / 支持的格式</string>
+    <string name="menu_grant">授予文件访问权限</string>
+    <string name="menu_root">回到存储根目录</string>
+
+    <string name="dlg_extract_title">解压</string>
+    <string name="dlg_extract_dest">解压到</string>
+    <string name="dlg_overwrite">覆盖方式</string>
+    <string name="overwrite_all">覆盖同名文件</string>
+    <string name="overwrite_skip">跳过已有文件</string>
+    <string name="overwrite_rename">自动重命名</string>
+    <string name="dlg_password">密码（可留空）</string>
+
+    <string name="dlg_add_title">添加到压缩包</string>
+    <string name="dlg_add_name">压缩包文件名</string>
+    <string name="dlg_add_format">格式</string>
+    <string name="dlg_add_level">压缩等级</string>
+    <string name="dlg_add_split">分卷大小（如 100m，留空不分卷）</string>
+    <string name="dlg_add_encrypt_names">加密文件名（7z 专用）</string>
+
+    <string name="lvl_store">仅存储</string>
+    <string name="lvl_fastest">最快</string>
+    <string name="lvl_fast">快速</string>
+    <string name="lvl_normal">标准</string>
+    <string name="lvl_max">最大</string>
+    <string name="lvl_ultra">极限</string>
+
+    <string name="perm_needed">需要“所有文件访问权限”才能操作存储中的压缩包</string>
+    <string name="perm_grant">去授权</string>
+    <string name="empty_dir">（空目录）</string>
+    <string name="loading">正在读取…</string>
+    <string name="cancel_requested">正在取消…</string>
+    <string name="done">完成</string>
+    <string name="failed_fmt">失败（退出码 %1$d）</string>
+    <string name="selected_fmt">已选 %1$d 项</string>
+    <string name="dir_summary_fmt">%1$d 个文件夹，%2$d 个文件</string>
+    <string name="delete_confirm">确定删除选中的 %1$d 项吗？此操作不可恢复。</string>
+    <string name="archive_mode">压缩包</string>
+    <string name="fs_mode">文件系统</string>
+    <string name="open_archive_failed">无法作为压缩包打开</string>
+    <string name="no_selection">请先选择文件</string>
+    <string name="not_archive">该文件不是压缩包，无法执行此操作</string>
+    <string name="new_folder_hint">文件夹名称</string>
+    <string name="cmd_hint">输入 7-Zip 命令行参数，例如：l /sdcard/a.7z -slt</string>
+    <string name="threads">压缩/解压线程数</string>
+    <string name="about_body">7-Zip 25.01 完整移植版（Android）</string>
+</resources>
