@@ -80,6 +80,8 @@ public class MainActivity extends Activity {
     private File currentDir;
     private File archiveFile;                 // non-null => we are inside an archive
     private SevenZip.ArchiveInfo archiveInfo;
+    /** 压缩包内当前目录前缀（"" = 根，其余以 / 结尾），用于虚拟目录导航。 */
+    private String archiveDir = "";
     private final List<Item> items = new ArrayList<>();
     private final LinkedHashSet<String> selected = new LinkedHashSet<>();
     private final Map<String, String> passwords = new HashMap<>();
@@ -317,6 +319,17 @@ public class MainActivity extends Activity {
             return;
         }
         if (archiveFile != null) {
+            if (!archiveDir.isEmpty()) {
+                String p = archiveDir;
+                if (p.endsWith("/")) {
+                    p = p.substring(0, p.length() - 1);
+                }
+                int cut = p.lastIndexOf('/');
+                archiveDir = cut < 0 ? "" : p.substring(0, cut + 1);
+                setItems(buildArchiveView());
+                updateArchiveTitle();
+                return;
+            }
             closeArchive();
             return;
         }
@@ -1204,9 +1217,56 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 按 archiveDir 前缀把条目折叠成"目录 + 文件"两层：目录是虚拟的，不进压缩包。 */
+    private List<Item> buildArchiveView() {
+        List<Item> out = new ArrayList<>();
+        if (archiveInfo == null) {
+            return out;
+        }
+        String prefix = archiveDir == null ? "" : archiveDir;
+        java.util.LinkedHashMap<String, Item> dirs = new java.util.LinkedHashMap<>();
+        for (Item e : archiveInfo.items) {
+            String p = e.fullPath;
+            if (!prefix.isEmpty()) {
+                if (!p.startsWith(prefix)) {
+                    continue;
+                }
+                p = p.substring(prefix.length());
+            }
+            if (p.isEmpty()) {
+                continue;
+            }
+            int slash = p.indexOf('/');
+            if (slash >= 0) {
+                String key = prefix + p.substring(0, slash + 1);
+                if (!dirs.containsKey(key)) {
+                    dirs.put(key, Item.entry(key, true, 0, -1, 0, "", "", "D", false));
+                }
+            } else {
+                out.add(e);
+            }
+        }
+        List<Item> all = new ArrayList<>(dirs.values());
+        all.addAll(out);
+        sortItems(all);
+        return all;
+    }
+
+    private void updateArchiveTitle() {
+        if (archiveFile == null) {
+            return;
+        }
+        String path = archiveDir;
+        if (path.endsWith("/")) {
+            path = path.substring(0, path.length() - 1);
+        }
+        tvTitle.setText(archiveFile.getName() + (path.isEmpty() ? "" : " / " + path));
+    }
+
     private void closeArchive() {
         archiveFile = null;
         archiveInfo = null;
+        archiveDir = "";
         loadDir(currentDir == null ? Environment.getExternalStorageDirectory() : currentDir);
     }
 
@@ -1218,6 +1278,12 @@ public class MainActivity extends Activity {
             return;
         }
         if (archiveFile != null) {
+            if (it.dir) {
+                archiveDir = it.fullPath.endsWith("/") ? it.fullPath : it.fullPath + "/";
+                setItems(buildArchiveView());
+                updateArchiveTitle();
+                return;
+            }
             selected.clear();
             selected.add(it.fullPath);
             selecting = true;
@@ -1253,6 +1319,10 @@ public class MainActivity extends Activity {
 
     /** Row menu: identical command set for internal storage, SD cards and archive entries. */
     private void itemMenu(final Item it) {
+        if (archiveFile != null && it.dir) {
+            archiveDirMenu(it);
+            return;
+        }
         final boolean apk = !it.dir && "apk".equals(it.ext);
         // an apk is a zip container as well, so the archive commands apply to it too
         final boolean zipLike = it.isContainer();
@@ -1342,7 +1412,9 @@ public class MainActivity extends Activity {
                             return;
                         }
                         if ("分享·发送".equals(a)) {
-                            if (it.saf) {
+                            if (archiveFile != null) {
+                                extractEntryThenShare(it);
+                            } else if (it.saf) {
                                 shareSafItem(it);
                             } else {
                                 shareFile(new File(it.fullPath));
@@ -1401,6 +1473,68 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /** 压缩包内的虚拟目录：只提供进入 / 解压 / 统计。 */
+    private void archiveDirMenu(final Item it) {
+        final String[] acts = {"打开", "解压到当前文件夹", "解压到 ./" + it.name + "/",
+                "子目录统计", "属性"};
+        new AlertDialog.Builder(this)
+                .setTitle(it.name)
+                .setItems(acts, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        if (which == 0) {
+                            archiveDir = it.fullPath.endsWith("/") ? it.fullPath : it.fullPath + "/";
+                            setItems(buildArchiveView());
+                            updateArchiveTitle();
+                        } else if (which == 1) {
+                            extractEntryTo(it, null);
+                        } else if (which == 2) {
+                            extractEntryTo(it, uniqueListingName(it.name));
+                        } else if (which == 3) {
+                            showTextDialog(it.name, archiveDirStats(it.fullPath));
+                        } else {
+                            showTextDialog(it.name + " · 属性",
+                                    "路径：/" + it.fullPath + "\n类型：压缩包内目录（虚拟）");
+                        }
+                    }
+                })
+                .setNegativeButton(R.string.action_close, null)
+                .show();
+    }
+
+    private String archiveDirStats(String prefix) {
+        int files = 0;
+        long total = 0;
+        if (archiveInfo != null) {
+            for (Item e : archiveInfo.items) {
+                if (!e.dir && e.fullPath.startsWith(prefix)) {
+                    files++;
+                    total += e.size;
+                }
+            }
+        }
+        return "目录：" + prefix + "\n文件数：" + files + "\n解压后大小：" + Ui.size(total);
+    }
+
+    private void extractEntryThenShare(final Item it) {
+        final File tmp = newTempDir("share");
+        List<String[]> cmds = new ArrayList<>();
+        cmds.add(SevenZip.extract(archiveFile.getAbsolutePath(), tmp, 0,
+                passwords.get(archiveFile.getAbsolutePath()),
+                Collections.singletonList(it.fullPath)));
+        startSequence("提取 " + it.name, cmds, new Runnable() {
+            @Override
+            public void run() {
+                File out = new File(tmp, it.fullPath);
+                if (!out.isFile()) {
+                    Ui.toast(MainActivity.this, "提取失败");
+                    return;
+                }
+                shareFile(out);
+            }
+        });
+    }
+
     /** Hands the apk to the system installer (works for SAF rows through the content uri). */
     private void installApk(Item it) {
         try {
@@ -1457,6 +1591,10 @@ public class MainActivity extends Activity {
 
     /** Quick extract without a dialog: straight here, or into a new subfolder. */
     private void extractToHere(final Item it, final String subDir) {
+        if (archiveFile != null) {
+            extractEntryTo(it, subDir);
+            return;
+        }
         if (it.saf || safMode) {
             extractSafItem(it, subDir);
             return;
@@ -1475,6 +1613,33 @@ public class MainActivity extends Activity {
         }
         List<String[]> cmds = new ArrayList<>();
         cmds.add(SevenZip.extract(it.fullPath, dest, 0, passwords.get(it.fullPath), null));
+        startSequence("解压 " + it.name, cmds, new Runnable() {
+            @Override
+            public void run() {
+                keepScroll = true;
+                refresh();
+            }
+        });
+    }
+
+    /** 把包内某个条目（或整个子目录）解到压缩包旁边的真实目录。 */
+    private void extractEntryTo(final Item it, final String subDir) {
+        if (currentDir == null) {
+            Ui.toast(this, "找不到目标目录");
+            return;
+        }
+        File dest = currentDir;
+        if (subDir != null && !subDir.isEmpty()) {
+            dest = new File(currentDir, subDir);
+            if (!dest.exists() && !dest.mkdirs()) {
+                Ui.toast(this, "无法创建文件夹 " + subDir);
+                return;
+            }
+        }
+        List<String> entries = Collections.singletonList(it.fullPath);
+        List<String[]> cmds = new ArrayList<>();
+        cmds.add(SevenZip.extract(archiveFile.getAbsolutePath(), dest, 0,
+                passwords.get(archiveFile.getAbsolutePath()), entries));
         startSequence("解压 " + it.name, cmds, new Runnable() {
             @Override
             public void run() {
@@ -1731,12 +1896,15 @@ public class MainActivity extends Activity {
                             loadDir(currentDir);
                             return;
                         }
+                        if (archiveFile == null || !archiveFile.equals(f)) {
+                            archiveDir = "";
+                        }
                         archiveFile = f;
                         archiveInfo = info;
-                        List<Item> out = new ArrayList<>(info.items);
+                        List<Item> out = buildArchiveView();
                         setItems(out);
                         updatePathBar();
-                        tvTitle.setText(f.getName());
+                        updateArchiveTitle();
                         tvMode.setText(getString(R.string.archive_mode) + " · " + info.type
                                 + (info.method.isEmpty() ? "" : " · " + info.method));
                         tvEmpty.setVisibility(out.isEmpty() ? View.VISIBLE : View.GONE);

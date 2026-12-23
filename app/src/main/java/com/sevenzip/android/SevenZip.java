@@ -124,7 +124,7 @@ public final class SevenZip {
                 return;
             }
             synchronized (log) {
-                if (log.length() < 3_000_000) {
+                if (log.length() < 32_000_000) {
                     log.append(line).append('\n');
                 }
             }
@@ -313,7 +313,12 @@ public final class SevenZip {
         }
     }
 
-    /** Parses the output of {@code 7z l -slt}. */
+    /**
+     * Parses the output of {@code 7z l -slt}.
+     *
+     * 注意：JNI 侧按行回调时会把空行丢掉（flushLine 只发非空行），所以这里不能靠空行分块，
+     * 而是在遇到下一个 "Path = " 且当前块已经是条目时切块。
+     */
     public static ArchiveInfo parseList(String text) {
         ArchiveInfo info = new ArchiveInfo();
         String[] lines = text.split("\r?\n");
@@ -323,34 +328,30 @@ public final class SevenZip {
         for (int i = 0; i <= lines.length; i++) {
             String line = i < lines.length ? lines[i] : "";
             if (line.trim().equals("----------")) {
-                flushArchiveBlock(info, block);
+                flushBlock(info, block, itemsStarted);
                 block.clear();
                 itemsStarted = true;
                 continue;
             }
             if (line.trim().isEmpty()) {
-                if (!block.isEmpty()) {
-                    if (itemsStarted) {
-                        Item it = toItem(block);
-                        if (it != null) {
-                            info.items.add(it);
-                        }
-                    } else {
-                        flushArchiveBlock(info, block);
-                    }
-                    block.clear();
-                }
+                flushBlock(info, block, itemsStarted);
+                block.clear();
                 continue;
             }
             int eq = line.indexOf(" = ");
             if (eq > 0) {
                 String k = line.substring(0, eq).trim();
-                String v = line.substring(eq + 3);
+                if ("Path".equals(k) && !block.isEmpty()
+                        && (isItemBlock(block) || block.containsKey("Type"))) {
+                    flushBlock(info, block, itemsStarted);
+                    block.clear();
+                }
                 if (!block.containsKey(k)) {
-                    block.put(k, v);
+                    block.put(k, line.substring(eq + 3));
                 }
             }
         }
+        flushBlock(info, block, itemsStarted);
 
         Collections.sort(info.items, new java.util.Comparator<Item>() {
             @Override
@@ -359,6 +360,26 @@ public final class SevenZip {
             }
         });
         return info;
+    }
+
+    /** 条目块才有的键；压缩包头块只有 Type / Physical Size 等。 */
+    private static boolean isItemBlock(Map<String, String> b) {
+        return b.containsKey("Size") || b.containsKey("Folder") || b.containsKey("Attributes")
+                || b.containsKey("Packed Size") || b.containsKey("CRC");
+    }
+
+    private static void flushBlock(ArchiveInfo info, Map<String, String> b, boolean itemsStarted) {
+        if (b.isEmpty()) {
+            return;
+        }
+        if (!itemsStarted && b.containsKey("Type")) {
+            flushArchiveBlock(info, b);
+            return;
+        }
+        Item it = toItem(b);
+        if (it != null) {
+            info.items.add(it);
+        }
     }
 
     private static void flushArchiveBlock(ArchiveInfo info, Map<String, String> b) {
