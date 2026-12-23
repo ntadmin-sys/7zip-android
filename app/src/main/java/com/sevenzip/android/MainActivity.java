@@ -85,6 +85,10 @@ public class MainActivity extends Activity {
     private String archiveDir = "";
     /** 顶层连按返回键的判定时间戳。 */
     private long lastBackAt;
+    /** 每个位置上次停在哪一行：返回上一层后按此还原滚动，而不是跳回顶部。 */
+    private final Map<String, Integer> scrollMemo = new HashMap<>();
+    /** 下一次刷新列表后要定位到的条目名（刚离开的目录 / 压缩包）。 */
+    private String locateName;
     private final List<Item> items = new ArrayList<>();
     private final LinkedHashSet<String> selected = new LinkedHashSet<>();
     private final Map<String, String> passwords = new HashMap<>();
@@ -207,6 +211,21 @@ public class MainActivity extends Activity {
         permBar = findViewById(R.id.permBar);
         toolbarRow = findViewById(R.id.toolbarRow);
         btnMore = findViewById(R.id.btnMore);
+
+        // 记住每个目录停留的滚动位置，返回上一层时还原而不是回到顶部
+        list.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(android.widget.AbsListView v, int state) {
+                if (state == android.widget.AbsListView.OnScrollListener.SCROLL_STATE_IDLE
+                        && adapter != null) {
+                    scrollMemo.put(locationKey(), v.getFirstVisiblePosition());
+                }
+            }
+
+            @Override
+            public void onScroll(android.widget.AbsListView v, int first, int visible, int total) {
+            }
+        });
 
         String start = getPreferences().getString(K_PATH, null);
         if (start == null) {
@@ -445,11 +464,13 @@ public class MainActivity extends Activity {
                     p = p.substring(0, p.length() - 1);
                 }
                 int cut = p.lastIndexOf('/');
+                locateName = p.substring(cut + 1);        // 回到上一层时定位到刚退出的子目录
                 archiveDir = cut < 0 ? "" : p.substring(0, cut + 1);
                 setItems(buildArchiveView());
                 updateArchiveTitle();
                 return true;
             }
+            locateName = archiveFile.getName();           // 回到文件列表时定位到这个压缩包
             closeArchive();
             return true;
         }
@@ -458,6 +479,7 @@ public class MainActivity extends Activity {
             if (!safRel.isEmpty()) {
                 int cut = safRel.lastIndexOf('/');
                 String up = cut < 0 ? "" : safRel.substring(0, cut);
+                locateName = cut < 0 ? safRel : safRel.substring(cut + 1);
                 if (openSafRel(up)) {
                     return true;
                 }
@@ -477,6 +499,7 @@ public class MainActivity extends Activity {
         if (currentDir != null && !isVolumeRoot(currentDir)) {
             File parent = currentDir.getParentFile();
             if (parent != null) {
+                locateName = currentDir.getName();
                 loadDir(parent);
                 return true;
             }
@@ -1251,6 +1274,7 @@ public class MainActivity extends Activity {
             selecting = false;
             adapter = new EntryAdapter(this, items, selected, archiveFile != null);
             list.setAdapter(adapter);
+            restoreScroll();
             updateStatus();
             updateSelectionUi();
         }
@@ -1267,11 +1291,46 @@ public class MainActivity extends Activity {
         updateFilterChip();
     }
 
+    /**
+     * 换目录后还原滚动位置：优先定位到刚离开的那个条目（返回上一层能看见自己刚才进的文件夹），
+     * 该条目已不存在时退回上次记下的滚动行，两者都没有就停在顶部。
+     */
+    private void restoreScroll() {
+        final String want = locateName;
+        Integer memoBox = scrollMemo.get(locationKey());
+        final int memo = memoBox == null ? 0 : memoBox;
+        locateName = null;
+        if (want == null && memo <= 0) {
+            return;
+        }
+        list.post(new Runnable() {
+            @Override
+            public void run() {
+                int idx = want == null ? -1 : indexOfItem(want);
+                if (idx >= 0) {
+                    list.setSelection(idx);
+                } else if (memo > 0 && memo < items.size()) {
+                    list.setSelection(memo);
+                }
+            }
+        });
+    }
+
+    private int indexOfItem(String name) {
+        for (int i = 0; i < items.size(); i++) {
+            Item it = items.get(i);
+            if (name.equals(it.name) || name.equals(it.fullPath)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     // ---------------------------------------------------------------- filter
 
     private String locationKey() {
         if (archiveFile != null) {
-            return "a:" + archiveFile.getAbsolutePath();
+            return "a:" + archiveFile.getAbsolutePath() + "|" + archiveDir;
         }
         if (safMode) {
             return "s:" + safDocId;
