@@ -6,6 +6,8 @@
     <string name="action_up">上级</string>
     <string name="action_refresh">刷新</string>
     <string name="action_open">打开</string>
+    <string name="action_select">选择</string>
+    <string name="select_mode_hint">选择模式 · 点条目勾选</string>
     <string name="action_extract">解压</string>
     <string name="action_add">添加</string>
     <string name="action_test">测试</string>

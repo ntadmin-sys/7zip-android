@@ -526,10 +526,17 @@ public class MainActivity extends Activity {
                 refresh();
             }
         });
-        addTool(R.drawable.ic_archive, R.string.action_open, new View.OnClickListener() {
+        // 「选择」：点一下进入多选，长按直接全选；再点一下退出
+        addTool(R.drawable.ic_check, R.string.action_select, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openSelection();
+                toggleSelectMode();
+            }
+        }, new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                selectAllFlow();
+                return true;
             }
         });
         addTool(R.drawable.ic_tool_add, R.string.action_add, new View.OnClickListener() {
@@ -565,6 +572,11 @@ public class MainActivity extends Activity {
     }
 
     private void addTool(int iconRes, int labelRes, View.OnClickListener l) {
+        addTool(iconRes, labelRes, l, null);
+    }
+
+    private void addTool(int iconRes, int labelRes, View.OnClickListener l,
+                         View.OnLongClickListener longClick) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(android.view.Gravity.CENTER);
@@ -592,6 +604,9 @@ public class MainActivity extends Activity {
         box.addView(tv, lp);
 
         box.setOnClickListener(l);
+        if (longClick != null) {
+            box.setOnLongClickListener(longClick);
+        }
         toolbarRow.addView(box);
     }
 
@@ -605,6 +620,7 @@ public class MainActivity extends Activity {
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add(0, 1, 0, R.string.menu_new_folder);
         menu.getMenu().add(0, 2, 1, "全选");
+        menu.getMenu().add(0, 18, 17, "打开选中项");
         menu.getMenu().add(0, 3, 2, "重命名");
         menu.getMenu().add(0, 4, 3, "复制");
         menu.getMenu().add(0, 5, 4, "剪切");
@@ -631,6 +647,9 @@ public class MainActivity extends Activity {
                         return true;
                     case 2:
                         selectAllFlow();
+                        return true;
+                    case 18:
+                        openSelection();
                         return true;
                     case 3:
                         renameFlow();
@@ -1398,10 +1417,30 @@ public class MainActivity extends Activity {
         tvStatus.setText(getString(R.string.dir_summary_fmt, dirs, files) + "  ·  " + Ui.size(total));
     }
 
+    /** 进入 / 退出多选模式（工具栏「选择」按钮）。 */
+    private void toggleSelectMode() {
+        if (selecting) {
+            clearSelection();
+            return;
+        }
+        if (items.isEmpty()) {
+            Ui.toast(this, "当前没有可选择的条目");
+            return;
+        }
+        selecting = true;
+        selected.clear();
+        if (adapter != null) {
+            adapter.notifyDataSetChanged();
+        }
+        updateSelectionUi();
+    }
+
     private void updateSelectionUi() {
-        if (selecting && !selected.isEmpty()) {
+        if (selecting) {
             tvSelectInfo.setVisibility(View.VISIBLE);
-            tvSelectInfo.setText(getString(R.string.selected_fmt, selected.size()));
+            tvSelectInfo.setText(selected.isEmpty()
+                    ? getString(R.string.select_mode_hint)
+                    : getString(R.string.selected_fmt, selected.size()));
         } else {
             tvSelectInfo.setVisibility(View.GONE);
         }
