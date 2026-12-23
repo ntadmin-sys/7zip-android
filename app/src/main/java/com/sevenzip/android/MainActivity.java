@@ -527,7 +527,7 @@ public class MainActivity extends Activity {
             }
         });
         // 「选择」：点一下进入多选，长按直接全选；再点一下退出
-        addTool(R.drawable.ic_check, R.string.action_select, new View.OnClickListener() {
+        addTool(R.drawable.ic_select, R.string.action_select, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 toggleSelectMode();
