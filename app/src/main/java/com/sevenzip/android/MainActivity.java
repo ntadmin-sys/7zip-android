@@ -14,6 +14,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.os.Environment;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
@@ -82,6 +83,8 @@ public class MainActivity extends Activity {
     private SevenZip.ArchiveInfo archiveInfo;
     /** 压缩包内当前目录前缀（"" = 根，其余以 / 结尾），用于虚拟目录导航。 */
     private String archiveDir = "";
+    /** 顶层连按返回键的判定时间戳。 */
+    private long lastBackAt;
     private final List<Item> items = new ArrayList<>();
     private final LinkedHashSet<String> selected = new LinkedHashSet<>();
     private final Map<String, String> passwords = new HashMap<>();
@@ -309,14 +312,34 @@ public class MainActivity extends Activity {
         handleIntent(intent);
     }
 
+    /** 返回键：先退界面层级（虚拟目录 → 压缩包 → 上级目录 → 内部存储），到底才退出。 */
     @Override
     public void onBackPressed() {
-        if (jobDialog != null && jobDialog.isShowing()) {
+        if (navigateBack()) {
+            lastBackAt = 0;
             return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastBackAt <= 2000) {
+            super.onBackPressed();
+            return;
+        }
+        lastBackAt = now;
+        Ui.toast(this, "再按一次返回键退出");
+    }
+
+    /**
+     * 统一的「向上一层」。
+     *
+     * @return true 表示这次操作已被界面消化；false 表示已经在最顶层，没人可退
+     */
+    private boolean navigateBack() {
+        if (jobDialog != null && jobDialog.isShowing()) {
+            return true;
         }
         if (selecting) {
             clearSelection();
-            return;
+            return true;
         }
         if (archiveFile != null) {
             if (!archiveDir.isEmpty()) {
@@ -328,17 +351,51 @@ public class MainActivity extends Activity {
                 archiveDir = cut < 0 ? "" : p.substring(0, cut + 1);
                 setItems(buildArchiveView());
                 updateArchiveTitle();
-                return;
+                return true;
             }
             closeArchive();
-            return;
+            return true;
         }
-        File parent = currentDir == null ? null : currentDir.getParentFile();
-        if (parent != null && parent.canRead()) {
-            loadDir(parent);
-        } else {
-            super.onBackPressed();
+        if (safMode) {
+            if (!safStack.isEmpty()) {
+                String id = safStack.pop();
+                String name = safNameStack.isEmpty() ? safName : safNameStack.pop();
+                int cut = safRel.lastIndexOf('/');
+                safRel = cut < 0 ? "" : safRel.substring(0, cut);
+                loadSaf(id, name, false);
+                return true;
+            }
+            // 已在这张卡的顶层：退回内部存储，而不是退出 App
+            File home = Environment.getExternalStorageDirectory();
+            if (home != null && !home.equals(currentDir)) {
+                loadDir(home);
+                return true;
+            }
+            return false;
         }
+        // 注意：SAF 目录映射出来的路径 canRead() 恒为 false，绝不能拿它决定能不能向上
+        if (currentDir != null && !isVolumeRoot(currentDir)) {
+            File parent = currentDir.getParentFile();
+            if (parent != null) {
+                loadDir(parent);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 卷根（内部存储根 / SD 卡根）不再向上，再退就是退出 App。 */
+    private static boolean isVolumeRoot(File dir) {
+        String p = dir.getAbsolutePath();
+        if ("/".equals(p)) {
+            return true;
+        }
+        File parent = dir.getParentFile();
+        if (parent == null) {
+            return true;
+        }
+        String pp = parent.getAbsolutePath();
+        return "/".equals(pp) || "/storage".equals(pp) || "/storage/emulated".equals(pp);
     }
 
     @Override
@@ -1186,34 +1243,8 @@ public class MainActivity extends Activity {
     }
 
     private void goUp() {
-        if (selecting) {
-            clearSelection();
-            return;
-        }
-        if (archiveFile != null) {
-            closeArchive();
-            return;
-        }
-        if (safMode) {
-            if (safStack.isEmpty()) {
-                Ui.toast(this, "已在 SD 卡授权目录的顶层");
-                return;
-            }
-            String id = safStack.pop();
-            String name = safNameStack.isEmpty() ? safName : safNameStack.pop();
-            int cut = safRel.lastIndexOf('/');
-            safRel = cut < 0 ? "" : safRel.substring(0, cut);
-            loadSaf(id, name, false);
-            return;
-        }
-        if (currentDir == null) {
-            return;
-        }
-        File parent = currentDir.getParentFile();
-        if (parent != null) {
-            loadDir(parent);
-        } else {
-            Ui.toast(this, "已经在根目录");
+        if (!navigateBack()) {
+            Ui.toast(this, "已经在最顶层目录");
         }
     }
 
