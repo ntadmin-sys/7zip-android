@@ -697,7 +697,7 @@ public class MainActivity extends Activity {
                 int bySort;
                 switch (sortMode) {
                     case 1:
-                        bySort = -compareName(a.name, b.name);
+                        bySort = -compareNames(a.name, b.name);
                         break;
                     case 2:
                         bySort = Long.compare(b.size, a.size);
@@ -709,11 +709,11 @@ public class MainActivity extends Activity {
                         bySort = NAME_COLLATOR.compare(a.ext, b.ext);
                         break;
                     default:
-                        bySort = compareName(a.name, b.name);
+                        bySort = compareNames(a.name, b.name);
                         break;
                 }
                 // 同大小时再按名称，避免同类条目保持文件系统的原始顺序看起来是乱的
-                return bySort != 0 ? bySort : compareName(a.name, b.name);
+                return bySort != 0 ? bySort : compareNames(a.name, b.name);
             }
         });
     }
@@ -725,6 +725,38 @@ public class MainActivity extends Activity {
         java.text.Collator c = java.text.Collator.getInstance(Locale.CHINA);
         c.setStrength(java.text.Collator.SECONDARY);
         NAME_COLLATOR = c;
+    }
+
+    /**
+     * 名称排序的总入口：先按首字符分组——数字 → 字母 → 符号 → 中文，
+     * 组内再按拼音/大小写/数值比较。分组自己判定，不依赖 ICU 对数字与汉字的默认次序。
+     */
+    private static int compareNames(String a, String b) {
+        int ra = nameRank(a);
+        int rb = nameRank(b);
+        if (ra != rb) {
+            return ra < rb ? -1 : 1;
+        }
+        return compareName(a, b);
+    }
+
+    private static int nameRank(String s) {
+        if (s == null || s.isEmpty()) {
+            return 4;
+        }
+        char c = s.charAt(0);
+        if (Character.isDigit(c)) {
+            return 0;                       // 数字
+        }
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+            return 1;                       // 拉丁字母
+        }
+        if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF)
+                || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0x3000 && c <= 0x303F)
+                || (c >= 0xFF00 && c <= 0xFFEF)) {
+            return 3;                       // 中文与全角字符
+        }
+        return 2;                           // 符号、下划线、方括号等
     }
 
     private static int compareName(String a, String b) {
@@ -788,7 +820,9 @@ public class MainActivity extends Activity {
     }
 
     private void sortFlow() {
-        final String[] names = {"名称（升序）", "名称（降序）", "大小（大→小）", "时间（新→旧）", "类型"};
+        final String[] names = {"名称升序（数字 → 字母 → 符号 → 中文）",
+                "名称降序（中文 → 符号 → 字母 → 数字）",
+                "大小（大→小）", "时间（新→旧）", "类型"};
         new AlertDialog.Builder(this)
                 .setTitle("排序方式")
                 .setSingleChoiceItems(names, sortMode, new DialogInterface.OnClickListener() {
