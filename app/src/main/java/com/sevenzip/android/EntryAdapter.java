@@ -21,6 +21,8 @@ public class EntryAdapter extends BaseAdapter {
     private final List<Item> data;
     private final Set<String> selected;
     private final boolean archiveMode;
+    /** 返回上一层后短暂高亮的条目路径（null 表示没有）。 */
+    private String highlightPath;
 
     /** Real launcher icons read out of .apk files, keyed by path + mtime + size. */
     private final LruCache<String, Drawable> apkIcons = new LruCache<>(96);
@@ -38,6 +40,15 @@ public class EntryAdapter extends BaseAdapter {
         this.data = data;
         this.selected = selected;
         this.archiveMode = archiveMode;
+    }
+
+    /** 只高亮一条，传 null 清除；返回上一层时用来标出「你是从这个文件夹出来的」。 */
+    public void setHighlight(String path) {
+        if ((path == null && highlightPath == null) || (path != null && path.equals(highlightPath))) {
+            return;
+        }
+        highlightPath = path;
+        notifyDataSetChanged();
     }
 
     @Override
@@ -122,7 +133,13 @@ public class EntryAdapter extends BaseAdapter {
 
         boolean isSel = selected.contains(it.fullPath);
         check.setVisibility(isSel ? View.VISIBLE : View.GONE);
-        v.setBackgroundColor(isSel ? ctx.getResources().getColor(R.color.row_selected, null) : Color.TRANSPARENT);
+        int rowColor = Color.TRANSPARENT;
+        if (isSel) {
+            rowColor = ctx.getResources().getColor(R.color.row_selected, null);
+        } else if (highlightPath != null && highlightPath.equals(it.fullPath)) {
+            rowColor = ctx.getResources().getColor(R.color.row_located, null);
+        }
+        v.setBackgroundColor(rowColor);
         return v;
     }
 

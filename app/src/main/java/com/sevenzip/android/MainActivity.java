@@ -85,9 +85,7 @@ public class MainActivity extends Activity {
     private String archiveDir = "";
     /** 顶层连按返回键的判定时间戳。 */
     private long lastBackAt;
-    /** 每个位置上次停在哪一行：返回上一层后按此还原滚动，而不是跳回顶部。 */
-    private final Map<String, Integer> scrollMemo = new HashMap<>();
-    /** 下一次刷新列表后要定位到的条目名（刚离开的目录 / 压缩包）。 */
+    /** 下一次刷新列表后要定位到的条目名（刚离开的目录 / 压缩包），只由「返回上一层」设置。 */
     private String locateName;
     private final List<Item> items = new ArrayList<>();
     private final LinkedHashSet<String> selected = new LinkedHashSet<>();
@@ -212,20 +210,7 @@ public class MainActivity extends Activity {
         toolbarRow = findViewById(R.id.toolbarRow);
         btnMore = findViewById(R.id.btnMore);
 
-        // 记住每个目录停留的滚动位置，返回上一层时还原而不是回到顶部
-        list.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
-            @Override
-            public void onScrollStateChanged(android.widget.AbsListView v, int state) {
-                if (state == android.widget.AbsListView.OnScrollListener.SCROLL_STATE_IDLE
-                        && adapter != null) {
-                    scrollMemo.put(locationKey(), v.getFirstVisiblePosition());
-                }
-            }
 
-            @Override
-            public void onScroll(android.widget.AbsListView v, int first, int visible, int total) {
-            }
-        });
 
         String start = getPreferences().getString(K_PATH, null);
         if (start == null) {
@@ -1292,26 +1277,31 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 换目录后还原滚动位置：优先定位到刚离开的那个条目（返回上一层能看见自己刚才进的文件夹），
-     * 该条目已不存在时退回上次记下的滚动行，两者都没有就停在顶部。
+     * 返回上一层后，把「刚离开的那个目录 / 压缩包」顶到第一行并短暂高亮——用户能一眼看到自己是从哪出来的。
+     * 普通的进入目录、刷新都不做任何滚动，列表自然停在顶部，不会出现凭记忆乱跳。
      */
     private void restoreScroll() {
         final String want = locateName;
-        Integer memoBox = scrollMemo.get(locationKey());
-        final int memo = memoBox == null ? 0 : memoBox;
         locateName = null;
-        if (want == null && memo <= 0) {
+        if (want == null) {
             return;
         }
         list.post(new Runnable() {
             @Override
             public void run() {
-                int idx = want == null ? -1 : indexOfItem(want);
-                if (idx >= 0) {
-                    list.setSelection(idx);
-                } else if (memo > 0 && memo < items.size()) {
-                    list.setSelection(memo);
+                int idx = indexOfItem(want);
+                if (idx < 0 || idx >= items.size() || adapter == null) {
+                    return;
                 }
+                list.setSelectionFromTop(idx, 0);
+                final EntryAdapter a = adapter;
+                a.setHighlight(items.get(idx).fullPath);
+                list.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        a.setHighlight(null);
+                    }
+                }, 1400);
             }
         });
     }

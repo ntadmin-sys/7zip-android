@@ -9,6 +9,7 @@
     <color name="text_primary">#FF212121</color>
     <color name="text_secondary">#FF757575</color>
     <color name="row_selected">#FFE3F2FD</color>
+    <color name="row_located">#FFCDE7FF</color>
     <color name="white">#FFFFFFFF</color>
     <color name="ic_launcher_background">#FFFFFFFF</color>
 </resources>
