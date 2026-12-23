@@ -169,6 +169,10 @@ public class MainActivity extends Activity {
     private String safDocId;
     private String safName = "";
     private boolean safMode;
+    /** 跨卷切换前所在的位置：从内部存储跳到 SD 卡时记住内部目录，反之亦然。 */
+    private Loc crossLoc;
+    private boolean restoringLoc;
+
     private boolean keepScroll;      // keep the list where it was across a reload (delete / refresh)
 
     // clipboard / view options
@@ -312,7 +316,100 @@ public class MainActivity extends Activity {
         handleIntent(intent);
     }
 
-    /** 返回键：先退界面层级（虚拟目录 → 压缩包 → 上级目录 → 内部存储），到底才退出。 */
+    /** 一个"界面位置"的快照，只用于跨卷（内部存储 ↔ SD 卡）回退。 */
+    private static final class Loc {
+        boolean saf;
+        File dir;
+        Uri tree;
+        String rel;
+        String name;
+    }
+
+    private Loc currentLoc() {
+        Loc l = new Loc();
+        if (safMode) {
+            l.saf = true;
+            l.tree = safTree;
+            l.rel = safRel;
+            l.name = safName;
+        } else {
+            l.saf = false;
+            l.dir = currentDir;
+        }
+        return l;
+    }
+
+    /** 回到跨卷之前的位置；wantSaf 表示要回去的那个位置是不是 SD 卡。 */
+    private boolean restoreCrossLoc(boolean wantSaf) {
+        Loc l = crossLoc;
+        if (l == null || l.saf != wantSaf) {
+            return false;
+        }
+        crossLoc = null;
+        restoringLoc = true;
+        try {
+            if (l.saf) {
+                if (l.tree == null) {
+                    return false;
+                }
+                safTree = l.tree;
+                if (!openSafRel(l.rel == null ? "" : l.rel)) {
+                    return false;
+                }
+            } else {
+                if (l.dir == null || !l.dir.isDirectory()) {
+                    return false;
+                }
+                loadDir(l.dir);
+            }
+        } finally {
+            restoringLoc = false;
+        }
+        return true;
+    }
+
+    /**
+     * 打开当前授权树里相对路径 rel 的目录（"" = 卡根），沿途重建祖先栈。
+     * 返回键靠这个按路径逐级向上，不再依赖栈是否为空——栈一旦没填上就会直接跳到内部存储。
+     */
+    private boolean openSafRel(String rel) {
+        if (safTree == null) {
+            return false;
+        }
+        String root = Saf.rootId(safTree);
+        if (root == null) {
+            return false;
+        }
+        String cur = root;
+        String name = Saf.nameOf(getContentResolver(), Saf.docUri(safTree, root));
+        List<String> ids = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        if (rel != null && !rel.isEmpty()) {
+            for (String seg : rel.split("/")) {
+                if (seg.isEmpty()) {
+                    continue;
+                }
+                String child = Saf.findChild(getContentResolver(), safTree, cur, seg);
+                if (child == null) {
+                    return false;
+                }
+                ids.add(cur);
+                names.add(name);
+                cur = child;
+                name = seg;
+            }
+        }
+        safRel = rel == null ? "" : rel;
+        loadSaf(cur, name, true);
+        for (int i = 0; i < ids.size(); i++) {
+            safStack.push(ids.get(i));
+            safNameStack.push(names.get(i));
+        }
+        saveLastSaf();
+        return true;
+    }
+
+    /** 返回键：先退界面层级（虚拟目录 → 压缩包 → 上级目录 → 跨卷来处），到底才退出。 */
     @Override
     public void onBackPressed() {
         if (navigateBack()) {
@@ -357,21 +454,24 @@ public class MainActivity extends Activity {
             return true;
         }
         if (safMode) {
-            if (!safStack.isEmpty()) {
-                String id = safStack.pop();
-                String name = safNameStack.isEmpty() ? safName : safNameStack.pop();
+            // 先按 safRel 路径逐级向上，不再看栈里的东西
+            if (!safRel.isEmpty()) {
                 int cut = safRel.lastIndexOf('/');
-                safRel = cut < 0 ? "" : safRel.substring(0, cut);
-                loadSaf(id, name, false);
-                return true;
+                String up = cut < 0 ? "" : safRel.substring(0, cut);
+                if (openSafRel(up)) {
+                    return true;
+                }
+                // 目录结构在系统里被改过：退回这张卡的根目录
+                String root = Saf.rootId(safTree);
+                if (root != null) {
+                    loadSaf(root, Saf.nameOf(getContentResolver(), Saf.docUri(safTree, root)), true);
+                    safRel = "";
+                    return true;
+                }
+                return false;
             }
-            // 已在这张卡的顶层：退回内部存储，而不是退出 App
-            File home = Environment.getExternalStorageDirectory();
-            if (home != null && !home.equals(currentDir)) {
-                loadDir(home);
-                return true;
-            }
-            return false;
+            // 已经在卡根：回到刚才所在的内部目录（不是内部存储根）
+            return restoreCrossLoc(false);
         }
         // 注意：SAF 目录映射出来的路径 canRead() 恒为 false，绝不能拿它决定能不能向上
         if (currentDir != null && !isVolumeRoot(currentDir)) {
@@ -381,7 +481,8 @@ public class MainActivity extends Activity {
                 return true;
             }
         }
-        return false;
+        // 内部存储根：若刚才是从 SD 卡跳过来的，先回那张卡
+        return restoreCrossLoc(true);
     }
 
     /** 卷根（内部存储根 / SD 卡根）不再向上，再退就是退出 App。 */
@@ -921,6 +1022,9 @@ public class MainActivity extends Activity {
     private void loadDir(File dir, boolean keep) {
         if (dir == null) {
             return;
+        }
+        if (!keep && !restoringLoc && safMode) {
+            crossLoc = currentLoc();     // 从 SD 卡回到内部存储：记住卡上的位置
         }
         currentDir = dir;
         archiveFile = null;
@@ -3461,6 +3565,9 @@ public class MainActivity extends Activity {
     private void loadSaf(String docId, String name, boolean resetStack) {
         if (docId == null || safTree == null) {
             return;
+        }
+        if (!restoringLoc && !safMode) {
+            crossLoc = currentLoc();     // 从内部存储进 SD 卡：记住内部目录
         }
         if (resetStack) {
             safStack.clear();
