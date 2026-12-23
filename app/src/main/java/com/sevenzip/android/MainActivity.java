@@ -2270,33 +2270,169 @@ public class MainActivity extends Activity {
                     .show();
             return;
         }
+        if (!hasStorageAccess()) {
+            // 没有「所有文件访问权限」时 File.delete() 会被系统静默拒绝，看起来就是"删不掉"
+            new AlertDialog.Builder(this)
+                    .setTitle("删除需要存储权限")
+                    .setMessage("当前没有「所有文件访问权限」，系统会静默拒绝写入和删除。\n"
+                            + "去授权后返回，再删一次即可。")
+                    .setPositiveButton("去授权", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int w) {
+                            requestStorageAccess();
+                        }
+                    })
+                    .setNegativeButton(R.string.action_cancel, null)
+                    .show();
+            return;
+        }
+        final List<Item> target = new ArrayList<>(sel);
         new AlertDialog.Builder(this)
                 .setTitle(R.string.action_delete)
-                .setMessage(getString(R.string.delete_confirm, sel.size()))
+                .setMessage(getString(R.string.delete_confirm, target.size()))
                 .setPositiveButton(R.string.action_ok, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int w) {
-                        for (Item it : selectedItems()) {
-                            deleteRecursive(new File(it.fullPath));
-                        }
-                        loadDir(currentDir, true);
+                        final List<String> fails = new ArrayList<>();
+                        runBlocking("正在删除 " + target.size() + " 项…", new BlockingTask() {
+                            @Override
+                            public void run() {
+                                for (Item it : target) {
+                                    String err = deletePath(new File(it.fullPath));
+                                    if (err != null) {
+                                        fails.add("• " + it.name + "：" + err);
+                                    }
+                                }
+                            }
+                        }, null, new Runnable() {
+                            @Override
+                            public void run() {
+                                keepScroll = true;
+                                refresh();
+                                if (fails.isEmpty()) {
+                                    Ui.toast(MainActivity.this, "已删除 " + target.size() + " 项");
+                                } else {
+                                    showTextDialog("未能删除 " + fails.size() + " / " + target.size() + " 项",
+                                            deleteFailureReport(fails, target));
+                                }
+                            }
+                        });
                     }
                 })
                 .setNegativeButton(R.string.action_cancel, null)
                 .show();
     }
 
-    private static void deleteRecursive(File f) {
-        if (f.isDirectory()) {
-            File[] kids = f.listFiles();
-            if (kids != null) {
-                for (File k : kids) {
-                    deleteRecursive(k);
+    /** 删一个文件或整棵目录；成功返回 null，失败返回给用户看的原因。 */
+    private static String deletePath(File f) {
+        if (!f.exists()) {
+            return null;                 // 已经不在了，按成功算
+        }
+        String err = deleteQuiet(f);
+        if (err == null || !f.exists()) {
+            return null;
+        }
+        return err;
+    }
+
+    /** 真正的删除动作，把 errno 翻成人话，而不是把异常吞掉。 */
+    private static String deleteQuiet(File f) {
+        try {
+            if (f.isDirectory()) {
+                File[] kids = f.listFiles();
+                if (kids != null) {
+                    for (File k : kids) {
+                        String e = deleteQuiet(k);
+                        if (e != null && k.exists()) {
+                            return e;
+                        }
+                    }
                 }
             }
+            // 只读属主文件（0444）在部分 FUSE 实现上会拒绝 unlink，先补写权限再删
+            //noinspection ResultOfMethodCallIgnored
+            f.setWritable(true);
+            java.nio.file.Files.deleteIfExists(f.toPath());
+            return f.exists() ? "删除失败（原因未知）" : null;
+        } catch (SecurityException se) {
+            return "无权限（SecurityException：" + (se.getMessage() == null ? "被拒绝" : se.getMessage()) + "）";
+        } catch (java.nio.file.AccessDeniedException ad) {
+            return "权限不足（EACCES／EPERM）";
+        } catch (java.nio.file.DirectoryNotEmptyException dn) {
+            return "目录里还有删不掉的条目（ENOTEMPTY）";
+        } catch (java.nio.file.FileSystemException fs) {
+            return explainErrno(fs.getMessage());
+        } catch (Exception e) {
+            return explainErrno(e.getMessage() == null ? e.toString() : e.getMessage());
         }
-        //noinspection ResultOfMethodCallIgnored
-        f.delete();
+    }
+
+    private static String explainErrno(String msg) {
+        if (msg == null) {
+            return "删除失败";
+        }
+        String m = msg.toUpperCase(Locale.US);
+        if (m.contains("EACCES") || m.contains("EPERM") || m.contains("PERMISSION DENIED")) {
+            return "权限不足（EACCES）";
+        }
+        if (m.contains("EROFS") || m.contains("READ-ONLY")) {
+            return "只读文件系统（EROFS）";
+        }
+        if (m.contains("EBUSY") || m.contains("BUSY")) {
+            return "文件正被占用（EBUSY）";
+        }
+        if (m.contains("ENOSPC")) {
+            return "存储空间不足（ENOSPC）";
+        }
+        if (m.contains("ENOENT")) {
+            return "文件已不存在（ENOENT）";
+        }
+        return msg.replaceAll("^.*/", "").trim();
+    }
+
+    /** 失败清单 + 一句针对当前这批路径的可行建议。 */
+    private String deleteFailureReport(List<String> fails, List<Item> target) {
+        StringBuilder sb = new StringBuilder();
+        int shown = 0;
+        for (String line : fails) {
+            if (shown++ >= 8) {
+                sb.append("… 另有 ").append(fails.size() - 8).append(" 项同类失败\n");
+                break;
+            }
+            sb.append(line).append('\n');
+        }
+        sb.append('\n');
+        boolean otherAppData = false;
+        boolean systemPath = false;
+        for (Item it : target) {
+            String p = it.fullPath == null ? "" : it.fullPath;
+            if ((p.contains("/Android/data/") || p.contains("/Android/obb/"))
+                    && !p.contains("/Android/data/" + getPackageName())
+                    && !p.contains("/Android/obb/" + getPackageName())) {
+                otherAppData = true;
+            }
+            if (p.startsWith("/system") || p.startsWith("/vendor") || p.startsWith("/product")
+                    || p.startsWith("/apex") || p.startsWith("/data/")) {
+                systemPath = true;
+            }
+        }
+        if (systemPath) {
+            sb.append("• 这些路径属于系统分区或应用私有目录，普通应用无权删除。\n");
+        }
+        if (otherAppData) {
+            sb.append("• 其他应用的 Android/data、Android/obb 目录受系统保护，"
+                    + "部分 ROM 即使开了「所有文件访问权限」也拒绝删除。\n");
+        }
+        if (!systemPath && !otherAppData) {
+            sb.append("• 请确认「所有文件访问权限」仍处于开启状态"
+                    + "（系统设置 → 应用 → 特殊权限）。\n");
+            sb.append("• 若文件正被别的应用占用（下载中、正在播放），关掉后再删。\n");
+        }
+        return sb.toString().trim();
+    }
+
+    private static void deleteRecursive(File f) {
+        deleteQuiet(f);
     }
 
     private void infoFlow() {

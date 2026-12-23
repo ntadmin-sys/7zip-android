@@ -18,7 +18,7 @@ android {
         applicationId 'com.sevenzip.android'
         minSdk 26
         targetSdk 34
-        versionCode 2531
+        versionCode 2532
         versionName '25.01'
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
