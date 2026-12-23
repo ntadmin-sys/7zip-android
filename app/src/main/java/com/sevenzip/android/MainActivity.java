@@ -692,22 +692,99 @@ public class MainActivity extends Activity {
             @Override
             public int compare(Item a, Item b) {
                 if (a.dir != b.dir) {
-                    return a.dir ? -1 : 1;
+                    return a.dir ? -1 : 1;   // 目录永远在前
                 }
+                int bySort;
                 switch (sortMode) {
                     case 1:
-                        return b.name.compareToIgnoreCase(a.name);
+                        bySort = -compareName(a.name, b.name);
+                        break;
                     case 2:
-                        return Long.compare(b.size, a.size);
+                        bySort = Long.compare(b.size, a.size);
+                        break;
                     case 3:
-                        return Long.compare(b.modified, a.modified);
+                        bySort = Long.compare(b.modified, a.modified);
+                        break;
                     case 4:
-                        return a.ext.compareToIgnoreCase(b.ext);
+                        bySort = NAME_COLLATOR.compare(a.ext, b.ext);
+                        break;
                     default:
-                        return a.name.compareToIgnoreCase(a.name);
+                        bySort = compareName(a.name, b.name);
+                        break;
                 }
+                // 同大小时再按名称，避免同类条目保持文件系统的原始顺序看起来是乱的
+                return bySort != 0 ? bySort : compareName(a.name, b.name);
             }
         });
+    }
+
+    /** 中文按拼音、英文忽略大小写、数字按数值（"2" 排在 "10" 前面）。 */
+    private static final java.text.Collator NAME_COLLATOR;
+
+    static {
+        java.text.Collator c = java.text.Collator.getInstance(Locale.CHINA);
+        c.setStrength(java.text.Collator.SECONDARY);
+        NAME_COLLATOR = c;
+    }
+
+    private static int compareName(String a, String b) {
+        String x = a == null ? "" : a;
+        String y = b == null ? "" : b;
+        int i = 0;
+        int j = 0;
+        while (i < x.length() && j < y.length()) {
+            char cx = x.charAt(i);
+            char cy = y.charAt(j);
+            if (Character.isDigit(cx) && Character.isDigit(cy)) {
+                int sx = i;
+                int sy = j;
+                while (i < x.length() && Character.isDigit(x.charAt(i))) {
+                    i++;
+                }
+                while (j < y.length() && Character.isDigit(y.charAt(j))) {
+                    j++;
+                }
+                int cmp = compareDigits(x.substring(sx, i), y.substring(sy, j));
+                if (cmp != 0) {
+                    return cmp;
+                }
+            } else {
+                int sx = i;
+                int sy = j;
+                while (i < x.length() && !Character.isDigit(x.charAt(i))) {
+                    i++;
+                }
+                while (j < y.length() && !Character.isDigit(y.charAt(j))) {
+                    j++;
+                }
+                int cmp = NAME_COLLATOR.compare(x.substring(sx, i), y.substring(sy, j));
+                if (cmp != 0) {
+                    return cmp;
+                }
+            }
+        }
+        int rest = (x.length() - i) - (y.length() - j);
+        if (rest != 0) {
+            return rest > 0 ? 1 : -1;
+        }
+        return NAME_COLLATOR.compare(x, y);
+    }
+
+    private static int compareDigits(String a, String b) {
+        int ia = 0;
+        int ib = 0;
+        while (ia < a.length() - 1 && a.charAt(ia) == '0') {
+            ia++;
+        }
+        while (ib < b.length() - 1 && b.charAt(ib) == '0') {
+            ib++;
+        }
+        String x = a.substring(ia);
+        String y = b.substring(ib);
+        if (x.length() != y.length()) {
+            return x.length() < y.length() ? -1 : 1;
+        }
+        return x.compareTo(y);
     }
 
     private void sortFlow() {
